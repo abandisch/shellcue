@@ -1,11 +1,9 @@
-import { exec } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { env } from "node:process";
-import { promisify } from "node:util";
 
 import { Task, TaskSet } from "./tasks.js";
-import { File, Folder, Zip } from "./zip.js";
+import { File, Zip } from "./zip.js";
 
 if (process.platform !== "linux") {
   console.log(
@@ -23,53 +21,6 @@ tasks.add(
   new Task(async () => {
     const metadata = await fs.readFile("./src/metadata.json", "utf8");
     zip.add("metadata.json", new File(metadata));
-  }),
-);
-
-tasks.add(
-  new Task(async () => {
-    const resources = new Folder();
-
-    await promisify(exec)(
-      "cd './resources' && glib-compile-resources --target './resources.gresource' './resources.gresource.xml'",
-    );
-
-    resources.add(
-      "shellcue-gnome-integration.gresource",
-      new File(await fs.readFile("./resources/resources.gresource")),
-    );
-
-    zip.add("resources", resources);
-  }),
-);
-
-tasks.add(
-  new Task(async () => {
-    const schemas = new Folder();
-
-    try {
-      await fs.rm("./schemas/gschemas.compiled");
-    } catch {
-      // ignore
-    }
-
-    await promisify(exec)("glib-compile-schemas schemas");
-
-    schemas.add(
-      "gschemas.compiled",
-      new File(await fs.readFile("./schemas/gschemas.compiled")),
-    );
-
-    schemas.add(
-      "org.gnome.shell.extensions.shellcue-gnome-integration.gschema.xml",
-      new File(
-        await fs.readFile(
-          "./schemas/org.gnome.shell.extensions.shellcue-gnome-integration.gschema.xml",
-        ),
-      ),
-    );
-
-    zip.add("schemas", schemas);
   }),
 );
 

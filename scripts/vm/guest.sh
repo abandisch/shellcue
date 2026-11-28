@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs INSIDE an Ubuntu 24.04 VM: the Multipass build VM (host.sh copies it in) or the UTM desktop VM (linux-host.sh).
+# Runs INSIDE an Ubuntu 24.04 or 26.04 VM: the Multipass build VM (host.sh copies it in) or a UTM desktop VM (linux-host.sh).
 
 set -euo pipefail
 
@@ -240,14 +240,14 @@ fetch_verified() {
 }
 
 check_os() {
-    [[ -r /etc/os-release ]] || die "/etc/os-release not readable; cannot confirm Ubuntu 24.04"
+    [[ -r /etc/os-release ]] || die "/etc/os-release not readable; cannot confirm the Ubuntu release"
     local id version pretty
     id="$(. /etc/os-release && printf '%s' "${ID:-}")"
     version="$(. /etc/os-release && printf '%s' "${VERSION_ID:-}")"
     pretty="$(. /etc/os-release && printf '%s' "${PRETTY_NAME:-}")"
     printf '    os-release: ID=%s VERSION_ID=%s (%s)\n' "$id" "$version" "$pretty"
-    [[ "$id" == "ubuntu" && "$version" == "24.04" ]] \
-        || die "this script only runs on Ubuntu 24.04; found ID='$id' VERSION_ID='$version'"
+    [[ "$id" == "ubuntu" && ( "$version" == "24.04" || "$version" == "26.04" ) ]] \
+        || die "this script only runs on Ubuntu 24.04 or 26.04; found ID='$id' VERSION_ID='$version'"
 }
 
 verify_node_signature() {
@@ -893,7 +893,7 @@ copy_plain_file() {
 }
 
 stage_extension() {
-    local dest="$1" zip="$GNOME_EXT_DIR/$GNOME_EXT_UUID.zip" odd need uuid
+    local dest="$1" zip="$GNOME_EXT_DIR/$GNOME_EXT_UUID.zip" odd held uuid
     grep -qF "\"$GNOME_EXT_UUID\"" crates/dbus/src/dbus/gnome_shell.rs || die "crates/dbus/src/dbus/gnome_shell.rs does not name the uuid $GNOME_EXT_UUID"
     [[ -f "$zip" && ! -L "$zip" ]] || die "$zip is missing; run the 'web' step"
     [[ ! -e "$dest" ]] || die "$dest already exists"
@@ -901,9 +901,10 @@ stage_extension() {
     unzip -q "$zip" -d "$dest"
     odd="$(find "$dest" ! -type f ! -type d -print | sed -n 1,5p)"
     [[ -z "$odd" ]] || die "$zip holds something that is neither a plain file nor a folder: $odd"
-    for need in metadata.json extension.js schemas/gschemas.compiled; do
-        [[ -f "$dest/$need" ]] || die "$zip has no $need"
-    done
+    # The extension is exactly these two files; anything more or less is a stale or altered build.
+    held="$(cd "$dest" && find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')"
+    [[ "$held" == "./extension.js ./metadata.json " ]] || die "$zip must hold exactly extension.js and metadata.json; it holds: $held"
+    [[ -f "$dest/extension.js" && -f "$dest/metadata.json" ]] || die "$zip does not hold extension.js and metadata.json as plain files"
     uuid="$(jq -r .uuid "$dest/metadata.json")"
     [[ "$uuid" == "$GNOME_EXT_UUID" ]] || die "$zip is for uuid '$uuid', expected '$GNOME_EXT_UUID'"
     # The first line is what $GNOME_EXT_DIR/build-scripts/extension.js prepends to a release build.

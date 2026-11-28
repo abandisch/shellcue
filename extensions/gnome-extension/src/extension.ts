@@ -80,11 +80,6 @@ function socket_encode(hook, payload) {
  * The main class for managing the extensions state.
  */
 export default class QCliExtension extends Extension {
-  /** @public @property @type {boolean} */
-  get connected() {
-    return this.#connected;
-  }
-
   /**
    * Whether or not the extension is connected to the desktop socket.
    *
@@ -108,17 +103,6 @@ export default class QCliExtension extends Extension {
    * @private @property @type {boolean}
    */
   #enabled = false;
-
-  /** @private @property @type {import("../types/.gio").Resource|null} */
-  #resources = null;
-
-  /**
-   * The extension settings, set according to the schema defined under
-   * [../schemas/org.gnome.shell.extensions.shellcue-gnome-integration.gschema.xml]
-   *
-   * @private @property @type {import("../types/.gio").Settings|null}
-   */
-  #settings = null;
 
   /**
    * The connection to the desktop socket; held for as long as `#socket` is
@@ -187,15 +171,6 @@ export default class QCliExtension extends Extension {
   enable() {
     debug("Enabling the extension");
 
-    // Load and register resource files.
-    this.#resources = Gio.Resource.load(
-      `${this.metadata.path}/resources/shellcue-gnome-integration.gresource`,
-    );
-    Gio.resources_register(this.#resources);
-
-    // Get the settings object.
-    this.#settings = this.getSettings();
-
     this.#enabled = true;
     this.#start_connecting();
   }
@@ -213,14 +188,6 @@ export default class QCliExtension extends Extension {
     this.#enabled = false;
     this.#stop_connecting();
     this.#drop_connection();
-
-    // Unregister the resource files.
-    Gio.resources_unregister(this.#resources);
-    this.#resources = null;
-
-    // Disconnect from and delete the settings object.
-    this.#disconnect_from_object(this.#settings, null);
-    this.#settings = null;
   }
 
   /**
@@ -454,7 +421,15 @@ export default class QCliExtension extends Extension {
           // A failed send drops every connection; adding more would leak them.
           if (this.#socket === null) return;
 
-          const cursor = Meta.CursorTracker.get_for_display(global.display);
+          // GNOME 48 moved the cursor tracker from Meta to the backend.
+          const backend = (
+            global as unknown as {
+              backend?: { get_cursor_tracker?: () => Meta.CursorTracker };
+            }
+          ).backend;
+          const cursor =
+            backend?.get_cursor_tracker?.() ??
+            Meta.CursorTracker.get_for_display(global.display);
           const cursor_connection = this.#connect_to_object(
             cursor,
             "position-invalidated",

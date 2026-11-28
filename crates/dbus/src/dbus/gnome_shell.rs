@@ -33,7 +33,7 @@ use crate::CrateError;
 
 pub const GNOME_SHELL_PROCESS_NAME: &str = "gnome-shell";
 
-/// Extension uuid of the ShellCue GNOME Shell extension (GNOME Shell 45 to 47).
+/// Extension uuid of the ShellCue GNOME Shell extension (GNOME Shell 45 to 47, and 50).
 pub const EXTENSION_UUID: &str = "shellcue-gnome-integration@bandisch-apps.com";
 
 const GSETTINGS_PATH: &str = "/usr/bin/gsettings";
