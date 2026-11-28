@@ -36,6 +36,7 @@ pub const LINUX_TERMINALS: &[Terminal] = &[
     Terminal::Kitty,
     Terminal::GnomeConsole,
     Terminal::GnomeTerminal,
+    Terminal::Ptyxis,
     Terminal::Guake,
     Terminal::Hyper,
     Terminal::Konsole,
@@ -127,6 +128,8 @@ pub enum Terminal {
     GnomeConsole,
     /// Gnome Terminal
     GnomeTerminal,
+    /// Ptyxis
+    Ptyxis,
     /// KDE Konsole
     Konsole,
     /// Tilix
@@ -192,6 +195,7 @@ impl fmt::Display for Terminal {
             Terminal::WezTerm => write!(f, "Wezterm"),
             Terminal::GnomeConsole => write!(f, "Gnome Console"),
             Terminal::GnomeTerminal => write!(f, "Gnome Terminal"),
+            Terminal::Ptyxis => write!(f, "Ptyxis"),
             Terminal::Konsole => write!(f, "Konsole"),
             Terminal::Tilix => write!(f, "Tilix"),
             Terminal::XfceTerminal => write!(f, "Xfce Terminal"),
@@ -357,6 +361,7 @@ impl Terminal {
             Terminal::WezTerm => "wezterm".into(),
             Terminal::GnomeTerminal => "gnome-terminal".into(),
             Terminal::GnomeConsole => "gnome-console".into(),
+            Terminal::Ptyxis => "ptyxis".into(),
             Terminal::Konsole => "konsole".into(),
             Terminal::Tilix => "tilix".into(),
             Terminal::XfceTerminal => "xfce-terminal".into(),
@@ -500,6 +505,8 @@ impl Terminal {
             Terminal::Kitty => &["kitty"],
             Terminal::GnomeConsole => &["kgx"],
             Terminal::GnomeTerminal => &["gnome-terminal-server"],
+            // The shell's parent is the agent, not the window's own process.
+            Terminal::Ptyxis => &["ptyxis-agent"],
             Terminal::Konsole => &["konsole"],
             Terminal::Tilix => &["tilix"],
             Terminal::XfceTerminal => &["xfce4-terminal"],
@@ -564,6 +571,17 @@ impl Terminal {
             // Many terminals seem to use the same name for both, falling back to Class name
             // as a default.
             _ => self.wm_class(),
+        }
+    }
+
+    /// Application ids GNOME Shell reports for this terminal's windows on Wayland, beyond
+    /// `wm_class` and `wm_class_instance`.
+    pub fn wayland_app_ids(&self) -> &'static [&'static str] {
+        match self {
+            // GNOME Terminal 3.58 reports this; 3.52 reports the `wm_class_instance` value.
+            Terminal::GnomeTerminal => &["org.gnome.Terminal"],
+            Terminal::Ptyxis => &["org.gnome.Ptyxis"],
+            _ => &[],
         }
     }
 
@@ -855,5 +873,18 @@ mod tests {
             Some(Terminal::Guake),
             "should return guake"
         );
+
+        let ctx = make_context(Os::Linux, vec!["shellcue", "zsh", "ptyxis-agent"]);
+        assert_eq!(
+            Terminal::from_process_info(&ctx, &LINUX_TERMINALS.to_vec()),
+            Some(Terminal::Ptyxis)
+        );
+    }
+
+    #[test]
+    fn test_wayland_app_ids() {
+        assert!(Terminal::GnomeTerminal.wayland_app_ids().contains(&"org.gnome.Terminal"));
+        assert!(Terminal::Ptyxis.wayland_app_ids().contains(&"org.gnome.Ptyxis"));
+        assert_eq!(Terminal::Ptyxis.wm_class(), None);
     }
 }

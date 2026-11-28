@@ -46,6 +46,9 @@ pub static GSE_ALLOWLIST: LazyLock<HashMap<&'static str, Terminal>> = LazyLock::
                 allowlist.insert(class, terminal.clone());
             }
         }
+        for app_id in terminal.wayland_app_ids() {
+            allowlist.insert(*app_id, terminal.clone());
+        }
     }
     allowlist
 });
@@ -151,6 +154,27 @@ mod tests {
             hide: Some(false),
             scale: 2.0,
         }
+    }
+
+    fn terminal_for(source: &str, id: &str) -> Option<Terminal> {
+        let hook = FocusedWindowDataHook {
+            source: source.into(),
+            id: id.into(),
+            ..console_hook()
+        };
+        focused_terminal(&hook).unwrap().map(|(terminal, _)| terminal)
+    }
+
+    #[test]
+    fn gse_app_ids_resolve_gnome_terminals() {
+        assert_eq!(terminal_for("gse", "org.gnome.Ptyxis"), Some(Terminal::Ptyxis));
+        assert_eq!(terminal_for("gse", "org.gnome.Terminal"), Some(Terminal::GnomeTerminal));
+        assert_eq!(terminal_for("gse", "gnome-terminal-server"), Some(Terminal::GnomeTerminal));
+    }
+
+    #[test]
+    fn ptyxis_has_no_x11_class() {
+        assert_eq!(terminal_for("wm_class", "org.gnome.Ptyxis"), None);
     }
 
     #[test]
