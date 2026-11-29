@@ -15,6 +15,7 @@ use fig_integrations::gnome_extension::{
     foreign_copy_message,
     not_found_message,
     out_of_date_message,
+    user_extensions_disabled_message,
 };
 use fig_ipc::local::send_recv_command_to_socket;
 use fig_os_shim::Context;
@@ -260,6 +261,9 @@ impl DoctorCheck<LinuxContext> for GnomeExtensionCheck {
             ExtensionInstallationStatus::NotEnabled => Err(doctor_error!(
                 "The {PRODUCT_NAME} GNOME Shell extension is switched off. To switch it on, run `{CLI_BINARY_NAME} {SWITCH_ON_COMMAND}`."
             )),
+            ExtensionInstallationStatus::UserExtensionsDisabled => Err(DoctorError::error(
+                user_extensions_disabled_message(),
+            )),
             ExtensionInstallationStatus::Enabled => Ok(()),
         }
     }
@@ -387,6 +391,7 @@ mod tests {
         GNOME_SHELL_PROCESS_NAME,
         user_extension_directory,
     };
+    use fig_integrations::gnome_extension::USER_EXTENSIONS_ON_COMMAND;
     use fig_os_shim::{
         Env,
         ProcessInfo,
@@ -682,6 +687,55 @@ mod tests {
             ExtensionInstallationStatus::NotEnabled
         );
         assert!(!shell_extensions.is_listed_enabled().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_gnome_extension_check_user_extensions_disabled() {
+        let message = user_extensions_disabled_message();
+        for state in [ExtensionState::Disabled, ExtensionState::Initialized] {
+            let ctx = gnome_wayland_ctx().await;
+            let shell_extensions = Arc::new(ShellExtensions::new_fake(Arc::downgrade(&ctx)));
+            shell_extensions.install_for_fake(Some(state)).await.unwrap();
+            shell_extensions.set_listed_enabled(true).await.unwrap();
+            shell_extensions.set_user_extensions_disabled_for_fake(true).await;
+            let check = GnomeExtensionCheck
+                .check(&LinuxContext::new(Arc::clone(&ctx), Arc::clone(&shell_extensions)))
+                .await;
+            assert!(
+                matches!(
+                    &check,
+                    Err(DoctorError::Error { reason, fix: None, .. })
+                        if reason == &message && !reason.contains(SWITCH_ON_COMMAND)
+                ),
+                "state {state:?} with user extensions disabled should error with {message:?}. Got: {check:?}"
+            );
+            assert!(shell_extensions.is_listed_enabled().await.unwrap());
+            assert!(shell_extensions.user_extensions_disabled().await.unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_gnome_extension_check_user_extensions_setting_unreadable() {
+        let ctx = gnome_wayland_ctx().await;
+        let shell_extensions = ShellExtensions::new_fake(Arc::downgrade(&ctx));
+        shell_extensions
+            .install_for_fake(Some(ExtensionState::Initialized))
+            .await
+            .unwrap();
+        shell_extensions.set_user_extensions_setting_unreadable_for_fake().await;
+        let check = GnomeExtensionCheck
+            .check(&LinuxContext::new(ctx, shell_extensions.into()))
+            .await;
+        assert!(
+            matches!(
+                &check,
+                Err(DoctorError::Error { reason, fix: None, .. })
+                    if reason.contains("is switched off. To switch it on, run")
+                        && reason.contains(SWITCH_ON_COMMAND)
+                        && !reason.contains(USER_EXTENSIONS_ON_COMMAND)
+            ),
+            "an unreadable setting should fall back to the switched-off text. Got: {check:?}"
+        );
     }
 
     #[tokio::test]

@@ -40,6 +40,8 @@ const GSETTINGS_PATH: &str = "/usr/bin/gsettings";
 
 const GNOME_SHELL_SCHEMA: &str = "org.gnome.shell";
 
+const DISABLE_USER_EXTENSIONS_KEY: &str = "disable-user-extensions";
+
 /// Represents the installation status for the ShellCue GNOME Shell extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtensionInstallationStatus {
@@ -61,6 +63,9 @@ pub enum ExtensionInstallationStatus {
 
     /// The extension is loaded but switched off.
     NotEnabled,
+
+    /// GNOME's `disable-user-extensions` setting is on, so no user extension runs.
+    UserExtensionsDisabled,
 
     /// The extension is loaded and switched on.
     Enabled,
@@ -146,7 +151,7 @@ impl ExtensionList {
     }
 
     fn read_error(&self, reason: &str) -> ExtensionsError {
-        ExtensionsError::Settings(format!("Could not read {GNOME_SHELL_SCHEMA} {}: {reason}", self.key()).into())
+        settings_read_error(self.key(), reason)
     }
 
     fn write_error(&self, reason: &str) -> ExtensionsError {
@@ -156,6 +161,28 @@ impl ExtensionList {
     fn parse(&self, text: &str) -> Result<Vec<String>, ExtensionsError> {
         parse_strv(text).ok_or_else(|| self.read_error(&format!("unexpected value {}", text.trim())))
     }
+}
+
+fn settings_read_error(key: &str, reason: &str) -> ExtensionsError {
+    ExtensionsError::Settings(format!("Could not read {GNOME_SHELL_SCHEMA} {key}: {reason}").into())
+}
+
+/// Whether `gsettings get` printed `true` for a boolean key.
+fn parse_gsettings_bool(text: &str) -> bool {
+    text.trim() == "true"
+}
+
+/// The text `gsettings get` prints for `key` in [GNOME_SHELL_SCHEMA].
+async fn gsettings_get(key: &str) -> Result<String, ExtensionsError> {
+    let output = Command::new(GSETTINGS_PATH)
+        .args(["get", GNOME_SHELL_SCHEMA, key])
+        .output()
+        .await
+        .map_err(|err| settings_read_error(key, &err.to_string()))?;
+    if !output.status.success() {
+        return Err(settings_read_error(key, &format!("gsettings failed ({})", output.status)));
+    }
+    String::from_utf8(output.stdout).map_err(|_| settings_read_error(key, "the value is not UTF-8"))
 }
 
 async fn new_proxy() -> Result<ShellExtensionsProxy<'static>, CrateError> {
@@ -255,7 +282,13 @@ where
 
     match shell_extensions.get_extension_state().await? {
         ExtensionState::Enabled => Ok(ExtensionInstallationStatus::Enabled),
-        ExtensionState::Disabled | ExtensionState::Initialized => Ok(ExtensionInstallationStatus::NotEnabled),
+        ExtensionState::Disabled | ExtensionState::Initialized => {
+            match shell_extensions.user_extensions_disabled().await {
+                Ok(true) => Ok(ExtensionInstallationStatus::UserExtensionsDisabled),
+                // An unreadable setting must not hide what the shell itself reports.
+                Ok(false) | Err(_) => Ok(ExtensionInstallationStatus::NotEnabled),
+            }
+        },
         ExtensionState::OutOfDate => Ok(ExtensionInstallationStatus::OutOfDate),
         ExtensionState::NotLoaded => {
             if ctx.fs().exists(system_extension_directory().join("metadata.json")) {
@@ -305,6 +338,8 @@ mod inner {
         pub enabled_extensions: String,
         /// Raw gsettings text, as `gsettings get` prints it.
         pub disabled_extensions: String,
+        /// [Option::None] when the setting cannot be read.
+        pub user_extensions_disabled: Option<bool>,
     }
 
     impl<Ctx> Fake<Ctx> {
@@ -344,6 +379,7 @@ where
                 extension_info: HashMap::new(),
                 enabled_extensions: "@as []".to_string(),
                 disabled_extensions: "@as []".to_string(),
+                user_extensions_disabled: Some(false),
             }))),
         }
     }
@@ -467,21 +503,23 @@ where
         Ok(())
     }
 
+    /// Whether GNOME's `disable-user-extensions` setting is on, which stops every user extension.
+    pub async fn user_extensions_disabled(&self) -> Result<bool, ExtensionsError> {
+        use inner::Inner;
+        match &self.inner {
+            Inner::Real(_) => Ok(parse_gsettings_bool(&gsettings_get(DISABLE_USER_EXTENSIONS_KEY).await?)),
+            Inner::Fake(fake) => fake
+                .lock()
+                .await
+                .user_extensions_disabled
+                .ok_or_else(|| settings_read_error(DISABLE_USER_EXTENSIONS_KEY, "the fake setting is unreadable")),
+        }
+    }
+
     async fn read_list(&self, list: ExtensionList) -> Result<Vec<String>, ExtensionsError> {
         use inner::Inner;
         match &self.inner {
-            Inner::Real(_) => {
-                let output = Command::new(GSETTINGS_PATH)
-                    .args(["get", GNOME_SHELL_SCHEMA, list.key()])
-                    .output()
-                    .await
-                    .map_err(|err| list.read_error(&err.to_string()))?;
-                if !output.status.success() {
-                    return Err(list.read_error(&format!("gsettings failed ({})", output.status)));
-                }
-                let text = String::from_utf8(output.stdout).map_err(|_| list.read_error("the value is not UTF-8"))?;
-                list.parse(&text)
-            },
+            Inner::Real(_) => list.parse(&gsettings_get(list.key()).await?),
             Inner::Fake(fake) => {
                 let fake = fake.lock().await;
                 list.parse(match list {
@@ -551,6 +589,22 @@ where
             ]
             .into_iter()
             .collect();
+        }
+    }
+
+    /// Test helper for the fake impl that sets GNOME's `disable-user-extensions` setting.
+    #[allow(dead_code)]
+    pub async fn set_user_extensions_disabled_for_fake(&self, disabled: bool) {
+        if let inner::Inner::Fake(fake) = &self.inner {
+            fake.lock().await.user_extensions_disabled = Some(disabled);
+        }
+    }
+
+    /// Test helper for the fake impl that makes the `disable-user-extensions` setting unreadable.
+    #[allow(dead_code)]
+    pub async fn set_user_extensions_setting_unreadable_for_fake(&self) {
+        if let inner::Inner::Fake(fake) = &self.inner {
+            fake.lock().await.user_extensions_disabled = None;
         }
     }
 
@@ -778,6 +832,65 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn test_extension_status_when_user_extensions_disabled() {
+            for disabled_state in &[ExtensionState::Disabled, ExtensionState::Initialized] {
+                let ctx = make_ctx().await;
+                let shell_extensions = ShellExtensions::new_fake(Arc::downgrade(&ctx));
+                shell_extensions.install_for_fake(Some(*disabled_state)).await.unwrap();
+                shell_extensions.set_user_extensions_disabled_for_fake(true).await;
+
+                let status = get_extension_status(&ctx, &shell_extensions).await.unwrap();
+
+                assert_eq!(
+                    status,
+                    ExtensionInstallationStatus::UserExtensionsDisabled,
+                    "Extension with state {:?} should return UserExtensionsDisabled",
+                    *disabled_state
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn test_extension_status_when_user_extensions_setting_unreadable() {
+            for disabled_state in &[ExtensionState::Disabled, ExtensionState::Initialized] {
+                let ctx = make_ctx().await;
+                let shell_extensions = ShellExtensions::new_fake(Arc::downgrade(&ctx));
+                shell_extensions.install_for_fake(Some(*disabled_state)).await.unwrap();
+                shell_extensions.set_user_extensions_setting_unreadable_for_fake().await;
+                assert!(shell_extensions.user_extensions_disabled().await.is_err());
+
+                let status = get_extension_status(&ctx, &shell_extensions).await.unwrap();
+
+                assert_eq!(
+                    status,
+                    ExtensionInstallationStatus::NotEnabled,
+                    "Extension with state {:?} should return NotEnabled",
+                    *disabled_state
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn test_extension_status_ignores_user_extensions_disabled_unless_switched_off() {
+            let cases = [
+                (Some(ExtensionState::Enabled), ExtensionInstallationStatus::Enabled),
+                (Some(ExtensionState::OutOfDate), ExtensionInstallationStatus::OutOfDate),
+                (Some(ExtensionState::Errored), ExtensionInstallationStatus::Errored),
+                (None, ExtensionInstallationStatus::RequiresRelogin),
+            ];
+            for (state, expected) in cases {
+                let ctx = make_ctx().await;
+                let shell_extensions = ShellExtensions::new_fake(Arc::downgrade(&ctx));
+                shell_extensions.install_for_fake(state).await.unwrap();
+                shell_extensions.set_user_extensions_disabled_for_fake(true).await;
+
+                let status = get_extension_status(&ctx, &shell_extensions).await.unwrap();
+
+                assert_eq!(status, expected, "Extension with state {state:?}");
+            }
+        }
+
+        #[tokio::test]
         async fn test_extension_status_when_enabled() {
             let ctx = make_ctx().await;
             let shell_extensions = ShellExtensions::new_fake(Arc::downgrade(&ctx));
@@ -832,6 +945,14 @@ mod tests {
             assert_eq!(format_strv(&strings(&["a'b"])), None);
             assert_eq!(format_strv(&strings(&["a\"b"])), None);
             assert_eq!(format_strv(&strings(&[r"a\b"])), None);
+        }
+
+        #[test]
+        fn test_parse_gsettings_bool() {
+            assert!(parse_gsettings_bool("true\n"));
+            assert!(!parse_gsettings_bool("false\n"));
+            assert!(!parse_gsettings_bool(""));
+            assert!(!parse_gsettings_bool("@as []\n"));
         }
 
         #[test]
