@@ -1,7 +1,7 @@
 #!/bin/bash
-# Runs on the owner's Mac and drives the Ubuntu desktop VM over SSH; must stay compatible with macOS /bin/bash 3.2.
-# Never runs anything the VM produced, never copies a file out of the VM (the package stays there), writes only to ../vm-logs and ../vm-linux/known_hosts.
-# Change together with scripts/vm/mac-host.sh: the two differ only in names and help text.
+# Runs on the owner's Mac and drives an Ubuntu desktop VM over SSH; must stay compatible with macOS /bin/bash 3.2.
+# Never runs anything the VM produced, never copies a file out of the VM (the package stays there), writes only to ../vm-logs and known_hosts in the VM's settings folder.
+# Change together with scripts/vm/mac-host.sh: the two differ only in names, help text and the LINUX_VM choice of VM.
 
 set -euo pipefail
 
@@ -12,11 +12,14 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 OUT_PARENT="$(cd "$REPO_ROOT/.." && pwd)"
 LOG_DIR="$OUT_PARENT/vm-logs"
-STATE_DIR="$OUT_PARENT/vm-linux"
-TARGET_FILE="$STATE_DIR/target"
-PUBKEY_FILE="$STATE_DIR/id.pub"
-KNOWN_HOSTS="$STATE_DIR/known_hosts"
 AGENT_SOCK="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+
+# Set by select_vm, before anything else runs.
+VM_LABEL=""
+STATE_DIR=""
+TARGET_FILE=""
+PUBKEY_FILE=""
+KNOWN_HOSTS=""
 
 QUIET=0
 VM_USER=""
@@ -27,17 +30,23 @@ usage() {
     cat <<EOF
 Usage: linux-host.sh <command>
 
-Drives the Ubuntu desktop VM (UTM) over SSH: it builds, packages and trials ShellCue for Linux. Logs go to
-$LOG_DIR (outside the repo), named <timestamp>-linux-<step>.log. Only text comes back; no file is copied out of
+Drives an Ubuntu desktop VM (UTM) over SSH: it builds, packages and trials ShellCue for Linux. Logs go to
+$LOG_DIR (outside the repo), named <timestamp>-$VM_LABEL-<step>.log. Only text comes back; no file is copied out of
 the VM. step and clone print only the lines starting ==> or -->, plus the pushing line (and the last log lines if
 the step fails); the log has everything. Long steps therefore sit quiet here while they work. step info, trust
 and push print everything. To see every line of a step here too:
   LINUX_HOST_VERBOSE=1 scripts/vm/linux-host.sh step rust-test
 
+Which VM: with LINUX_VM unset, every command drives the first VM, whose settings are in ../vm-linux. To drive
+another VM, set LINUX_VM to a short name for it (lower-case letters and digits), for example LINUX_VM=2604: its
+settings are then in ../vm-linux-2604 and its logs are named <timestamp>-linux-2604-<step>.log. Each VM has its own
+target and known_hosts. This help shows the paths of the VM that LINUX_VM selects now. Set LINUX_VM the same way
+on every command meant for that VM, including the examples below, which are written without it.
+
 Commands:
-  trust <fingerprint>     record the VM's SSH host key in vm-linux/known_hosts, only if the key the VM presents has
+  trust <fingerprint>     record the VM's SSH host key in known_hosts (below), only if the key the VM presents has
                           exactly this fingerprint (SHA256:...), which you read in the VM's own window
-  push                    copy scripts/vm/guest.sh from this working tree into the VM, logged as "linux-push"
+  push                    copy scripts/vm/guest.sh from this working tree into the VM, logged as "$VM_LABEL-push"
   step <name> [args...]   push, then run guest.sh <name> in the VM over the same connection, logged;
                           steps: $GUEST_STEPS
   clone                   step clone <current branch> <HEAD sha>; refuses if tracked files are uncommitted or the
@@ -45,7 +54,7 @@ Commands:
 
 Settings, all in $STATE_DIR:
   target                  one line: <user>@<host>, the VM's login user and its address or name
-  id.pub                  one line: the public half of the SSH key kept in 1Password for this VM
+  id.pub                  one line: the public half of the SSH key, kept in 1Password, that this VM accepts
   known_hosts             written by "trust"; never edited by hand (delete it to pin again)
 
 Every ssh connection ignores ~/.ssh/config, offers only the key in id.pub (signed by the 1Password agent),
@@ -60,10 +69,13 @@ One-time setup. Run every linux-host.sh command from the repo root: $REPO_ROOT
       mkdir -p "$STATE_DIR"
     In 1Password, create an SSH key item (type Ed25519) for this VM and copy its "public key" field. Then:
       pbpaste > "$STATE_DIR/id.pub"
+    A further VM may share the first VM's key instead of getting a new item; then, in place of pbpaste:
+      cp "$OUT_PARENT/vm-linux/id.pub" "$STATE_DIR/id.pub"
+    Either way, finish with:
       ssh-keygen -lf "$STATE_DIR/id.pub"
-    The last command prints the key's fingerprint; keep it for step B3.
+    It prints the key's fingerprint; keep it for step B3.
 
- B. In the VM's own window (Ubuntu 24.04 desktop, created in UTM with no shared directory), in its Terminal:
+ B. In the VM's own window (Ubuntu 24.04 or 26.04 desktop, created in UTM with no shared directory), in its Terminal:
     1. Install the SSH server (sudo asks for this VM user's password and shows nothing while you type):
          sudo apt install openssh-server
     2. Put the public key line into the VM. Paste it if UTM shares the clipboard, or type it:
@@ -77,7 +89,8 @@ One-time setup. Run every linux-host.sh command from the repo root: $REPO_ROOT
          sudo systemctl restart ssh
     5. Note the user name and the VM's name; the name keeps working when the VM's address changes:
          whoami
-         hostname                           (write it in lower case and add .local, for example shellcue-linux.local)
+         hostname                           (write it in lower case and add .local, for example shellcue-linux.local;
+                                             each VM needs a name of its own)
        If the name does not connect later, use the address instead: hostname -I   (the first one, of the form 192.168.x.x)
     6. Read the VM's host key fingerprint; it is the second word, starting SHA256:
          ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
@@ -85,7 +98,7 @@ One-time setup. Run every linux-host.sh command from the repo root: $REPO_ROOT
     8. Check the VM reaches the network: wget -q --spider https://github.com && echo ok   should print ok.
        If it does not, check that UTM's Network Mode for this VM is Shared Network.
 
- C. On this Mac, with the user and name from B5 (this example assumes user "builder"):
+ C. On this Mac, with the user and name from B5 (this example assumes user "builder" and the name shellcue-linux):
       printf '%s\n' 'builder@shellcue-linux.local' > "$STATE_DIR/target"
 
 If the VM's address or name changes: write the new one into target, delete known_hosts, and run trust again
@@ -117,6 +130,22 @@ EOF
 die() {
     printf 'linux-host.sh: ERROR: %s\n' "$*" >&2
     exit 1
+}
+
+# The name becomes part of a folder and a log file name, so it is letters and digits only.
+select_vm() {
+    local name_re='^[a-z0-9]{1,16}$'
+    if [ "${LINUX_VM+set}" != "set" ]; then
+        VM_LABEL="linux"
+        STATE_DIR="$OUT_PARENT/vm-linux"
+    else
+        [[ "$LINUX_VM" =~ $name_re ]] || die "LINUX_VM must be 1 to 16 lower-case letters or digits, got '$LINUX_VM'; unset it to drive the first VM"
+        VM_LABEL="linux-$LINUX_VM"
+        STATE_DIR="$OUT_PARENT/vm-linux-$LINUX_VM"
+    fi
+    TARGET_FILE="$STATE_DIR/target"
+    PUBKEY_FILE="$STATE_DIR/id.pub"
+    KNOWN_HOSTS="$STATE_DIR/known_hosts"
 }
 
 # VM output is untrusted: drop control bytes (ESC, CR, ...) but keep tab, newline and bytes >= 0x80.
@@ -294,7 +323,7 @@ cmd_trust() {
     local want="$1" fp_re='^SHA256:[A-Za-z0-9+/]{43}$'
     [[ "$want" =~ $fp_re ]] || die "the fingerprint must be SHA256: followed by exactly 43 letters, digits, + or /, got '$want'"
     load_target
-    run_logged linux-trust trust_body "$want"
+    run_logged "$VM_LABEL-trust" trust_body "$want"
 }
 
 # One connection per command, so 1Password asks once: cat reads the script to end of input, which leaves the step no stdin.
@@ -333,7 +362,7 @@ cmd_step() {
     load_ssh
     # info exists for its detail lines, so it is never shortened.
     if [ "$name" != "info" ] && [ "${LINUX_HOST_VERBOSE:-0}" != "1" ]; then QUIET=1; fi
-    run_logged "linux-$name" push_body "$@"
+    run_logged "$VM_LABEL-$name" push_body "$@"
 }
 
 cmd_clone() {
@@ -358,10 +387,11 @@ cmd_clone() {
 
 cmd_push() {
     load_ssh
-    run_logged linux-push push_body
+    run_logged "$VM_LABEL-push" push_body
 }
 
 main() {
+    select_vm
     if [ $# -eq 0 ] || [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
         usage
         exit 0

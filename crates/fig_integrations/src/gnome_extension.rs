@@ -37,6 +37,9 @@ pub enum SwitchOn {
 /// The CLI arguments, after the binary name, that switch the extension on.
 pub const SWITCH_ON_COMMAND: &str = "integrations install gnome-shell-extension";
 
+/// The command that lets GNOME Shell run user extensions again; shown to the user, never run by us.
+pub const USER_EXTENSIONS_ON_COMMAND: &str = "gsettings set org.gnome.shell disable-user-extensions false";
+
 pub fn not_found_message() -> String {
     format!(
         "The {PRODUCT_NAME} GNOME Shell extension was not found at {}. It is installed with the {PRODUCT_NAME} package; reinstall the package.",
@@ -62,6 +65,12 @@ pub fn out_of_date_message(version: Option<&GnomeShellVersion>) -> String {
         ),
         None => format!("The {PRODUCT_NAME} GNOME Shell extension does not support this version of GNOME Shell."),
     }
+}
+
+pub fn user_extensions_disabled_message() -> String {
+    format!(
+        "GNOME has all user extensions switched off (its disable-user-extensions setting is on), so the {PRODUCT_NAME} GNOME Shell extension cannot run. GNOME turns this setting on by itself when the desktop shell fails shortly after log-in; it can also be turned on by hand. To switch user extensions back on, run `{USER_EXTENSIONS_ON_COMMAND}`. That switches on every extension you had enabled, not only {PRODUCT_NAME}'s."
+    )
 }
 
 pub fn foreign_copy_message(copy: &ForeignCopy) -> String {
@@ -114,6 +123,7 @@ pub fn status_text(status: ExtensionInstallationStatus, listed: bool, version: O
         ExtensionInstallationStatus::RequiresRelogin | ExtensionInstallationStatus::NotEnabled => {
             format!("The {PRODUCT_NAME} GNOME Shell extension is switched off.")
         },
+        ExtensionInstallationStatus::UserExtensionsDisabled => user_extensions_disabled_message(),
         ExtensionInstallationStatus::NotInstalled => not_found_message(),
         ExtensionInstallationStatus::OutOfDate => out_of_date_message(version),
         ExtensionInstallationStatus::Errored => errored_message(),
@@ -167,6 +177,9 @@ where
                     Ok(SwitchOn::OnAfterRelogin)
                 }
             },
+            ExtensionInstallationStatus::UserExtensionsDisabled => Err(Error::Custom(
+                user_extensions_disabled_message().into(),
+            )),
             ExtensionInstallationStatus::NotInstalled => Err(Error::Custom(not_found_message().into())),
             ExtensionInstallationStatus::OutOfDate => Err(Error::Custom(
                 out_of_date_message(self.shell_version().await.as_ref()).into(),
@@ -238,6 +251,9 @@ where
                 Err(Error::NotInstalled(self.describe().into()))
             },
             ExtensionInstallationStatus::Errored => Err(Error::ImproperInstallation(errored_message().into())),
+            ExtensionInstallationStatus::UserExtensionsDisabled => Err(Error::ImproperInstallation(
+                user_extensions_disabled_message().into(),
+            )),
             ExtensionInstallationStatus::OutOfDate => {
                 Err(Error::ImproperInstallation(
                     out_of_date_message(self.shell_version().await.as_ref()).into(),
@@ -368,6 +384,54 @@ mod tests {
             "GNOME Shell is not running. The extension is only for GNOME Shell."
         );
         assert!(matches!(integration.is_installed().await, Err(Error::Custom(_))));
+    }
+
+    #[tokio::test]
+    async fn test_switch_on_when_user_extensions_disabled() {
+        for listed in [false, true] {
+            let ctx = make_ctx().await;
+            let shell_extensions = ShellExtensions::new_fake(Arc::downgrade(&ctx));
+            shell_extensions
+                .install_for_fake(Some(ExtensionState::Initialized))
+                .await
+                .unwrap();
+            if listed {
+                shell_extensions.set_listed_enabled(true).await.unwrap();
+            }
+            shell_extensions.set_user_extensions_disabled_for_fake(true).await;
+            let integration = GnomeExtensionIntegration::new(&*ctx, &shell_extensions);
+
+            let err = integration.switch_on().await.unwrap_err();
+            assert_eq!(err.to_string(), user_extensions_disabled_message(), "listed {listed}");
+            assert!(err.to_string().contains(USER_EXTENSIONS_ON_COMMAND), "{err}");
+            assert_eq!(shell_extensions.is_listed_enabled().await.unwrap(), listed);
+            assert!(shell_extensions.user_extensions_disabled().await.unwrap());
+            assert_eq!(
+                get_extension_status(&*ctx, &shell_extensions).await.unwrap(),
+                ExtensionInstallationStatus::UserExtensionsDisabled
+            );
+            assert!(matches!(
+                integration.is_installed().await,
+                Err(Error::ImproperInstallation(text)) if text.contains(USER_EXTENSIONS_ON_COMMAND)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_switch_off_when_user_extensions_disabled() {
+        let ctx = make_ctx().await;
+        let shell_extensions = ShellExtensions::new_fake(Arc::downgrade(&ctx));
+        shell_extensions
+            .install_for_fake(Some(ExtensionState::Initialized))
+            .await
+            .unwrap();
+        shell_extensions.set_listed_enabled(true).await.unwrap();
+        shell_extensions.set_user_extensions_disabled_for_fake(true).await;
+        let integration = GnomeExtensionIntegration::new(&*ctx, &shell_extensions);
+
+        assert!(integration.switch_off().await.unwrap());
+        assert!(!shell_extensions.is_listed_enabled().await.unwrap());
+        assert!(shell_extensions.user_extensions_disabled().await.unwrap());
     }
 
     #[tokio::test]
@@ -571,5 +635,24 @@ mod tests {
         }
         assert_eq!(not_found_message(), not_found);
         assert_eq!(errored_message(), errored);
+    }
+
+    #[test]
+    fn test_status_text_when_user_extensions_disabled() {
+        for listed in [false, true] {
+            let text = status_text(ExtensionInstallationStatus::UserExtensionsDisabled, listed, None);
+            assert_eq!(
+                text,
+                "GNOME has all user extensions switched off (its disable-user-extensions setting is on), \
+                 so the ShellCue GNOME Shell extension cannot run. GNOME turns this setting on by itself \
+                 when the desktop shell fails shortly after log-in; it can also be turned on by hand. \
+                 To switch user extensions back on, \
+                 run `gsettings set org.gnome.shell disable-user-extensions false`. That switches on \
+                 every extension you had enabled, not only ShellCue's.",
+                "listed {listed}"
+            );
+            assert!(text.contains(USER_EXTENSIONS_ON_COMMAND), "{text}");
+            assert!(!text.contains(SWITCH_ON_COMMAND), "{text}");
+        }
     }
 }

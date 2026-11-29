@@ -477,6 +477,11 @@ mod tests {
                 .parent_exe("/usr/bin/zsh")
                 .grandparent_exe("/usr/bin/wezterm")
                 .expect(0),
+            test("on linux with valid parent and ptyxis-agent grandparent")
+                .os(Os::Linux)
+                .parent_exe("/usr/bin/zsh")
+                .grandparent_exe("/usr/libexec/ptyxis-agent")
+                .expect(0),
             test("on linux with valid parent, invalid grandparent exe, and valid grandparent cmdline")
                 .os(Os::Linux)
                 .parent_exe("/usr/bin/zsh")

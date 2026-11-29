@@ -12,15 +12,18 @@ ShellCue is built from source; build instructions will follow.
 
 ## 🐧 Linux status
 
-Linux support is experimental. It has been tried only on Ubuntu 24.04 (GNOME 46) on arm64, and only inside a virtual machine, never on a physical computer.
+Linux support is experimental. It is offered as it is, in the hope that it is useful, with no promise that it will work on your computer or keep working. ShellCue has only been tried inside two virtual machines, Ubuntu 24.04 (GNOME 46) and Ubuntu 26.04 (GNOME 50), both on arm64, and never on a physical computer. What follows is a report of what was seen there, not a guarantee.
 
-- **Xorg sessions** do not need the GNOME Shell extension described next.
-- **Wayland sessions** have been tried only under GNOME. There ShellCue learns where the terminal window is from its own GNOME Shell extension, which declares GNOME 45 to 47; only 46 has been tried. The extension comes with the package and stays switched off until you say yes in `shellcue setup` or run `shellcue integrations install gnome-shell-extension`. After the package is installed, one log-out and log-in is needed before the extension can load. No other Wayland desktop is handled.
-- **GNOME 48 and later are not supported yet.** That includes Ubuntu 26.04, which has no Xorg session to fall back on.
+- **Terminals.** ShellCue shows completions only in terminals it knows. Tried: GNOME Terminal on Ubuntu 24.04; Ptyxis (the default terminal) and GNOME Terminal on Ubuntu 26.04. No other Linux terminal has been tried.
+- **Xorg sessions** have been tried on Ubuntu 24.04 and do not need the GNOME Shell extension described next. Ubuntu 26.04 has no Xorg session.
+- **Wayland sessions** have been tried only under GNOME. There ShellCue learns where the terminal window is from its own GNOME Shell extension, which declares GNOME 45, 46, 47 and 50; only 46 and 50 have been tried. The extension comes with the package and stays switched off until you say yes in `shellcue setup` or run `shellcue integrations install gnome-shell-extension`. After the package is installed, one log-out and log-in is needed before the extension can load. To switch the extension off again, run `shellcue integrations uninstall gnome-shell-extension`. No other Wayland desktop is handled.
+- **GNOME 48 and 49, and anything newer than 50, are not supported yet.**
 
-Known problems on Wayland:
+Known problems:
 
-- In the test virtual machine the screen sometimes went black, or froze on an old picture, at log-out or log-in while the app was running and the extension was switched on. The session itself kept running, and resizing the virtual machine's window brought the picture back. The cause has not been found, and it is not known whether this happens on a physical computer. To switch the extension off again, run `shellcue integrations uninstall gnome-shell-extension`.
+- **The desktop shell sometimes failed at log-out.** In the Ubuntu 26.04 test virtual machine GNOME Shell did not stop cleanly at 2 of 13 log-outs with ShellCue's app and extension set up: once it hung and was stopped after five seconds, once it crashed. It stopped cleanly at all 19 log-outs without the extension. These are few log-outs, so it is not known whether ShellCue plays a part. The cause has not been found.
+- **GNOME may then switch off all your extensions.** When the desktop shell fails shortly after log-in, as it did once in that virtual machine when a session was ended 16 seconds after it began, GNOME itself switches off every user extension, not only ShellCue's, and completions stop appearing on Wayland. `shellcue doctor` says when GNOME has user extensions switched off and shows the command that switches them back on. ShellCue does not run that command for you.
+- **Black or frozen screen in the Ubuntu 24.04 test virtual machine.** The screen sometimes went black, or froze on an old picture, at log-out or log-in. The session itself kept running, and resizing the virtual machine's window brought the picture back. It was first noticed with the app running and the extension switched on, and later also seen in that virtual machine before ShellCue was installed, so it may come from the virtual machine and not from ShellCue. The cause has not been found.
 - After the ShellCue app is restarted, completions come back only once you switch to another window and back.
 
 ## 🚀 Start Contributing

@@ -4,4 +4,4 @@ Maintainer: ShellCue contributors <noreply@bandisch-apps.com>
 Homepage: https://github.com/abandisch/shellcue
 Version: $VERSION
 Architecture: $APT_ARCH
-Depends: libayatana-appindicator3-1, libwebkit2gtk-4.1-0, libgtk-3-0, util-linux
+Depends: libayatana-appindicator3-1, libwebkit2gtk-4.1-0, libgtk-3-0t64 | libgtk-3-0, util-linux
