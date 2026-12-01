@@ -1,5 +1,6 @@
 #!/bin/bash
 # Runs INSIDE the throwaway macOS build VM as its login user; mac-host.sh copies it in. Must stay compatible with macOS /bin/bash 3.2.
+# Also runs unchanged on GitHub's macOS runners (.github/workflows/ci.yml), so a step must not need anything only the VM has.
 
 set -euo pipefail
 

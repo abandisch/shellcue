@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Runs INSIDE an Ubuntu 24.04 or 26.04 VM: the Multipass build VM (host.sh copies it in) or a UTM desktop VM (linux-host.sh).
+# Also runs unchanged on GitHub's Ubuntu runners (.github/workflows/ci.yml), so a step must not need anything only a VM has.
 
 set -euo pipefail
 
