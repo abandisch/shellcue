@@ -1,5 +1,6 @@
 #!/bin/bash
 # Runs INSIDE the throwaway macOS build VM as its login user; mac-host.sh copies it in. Must stay compatible with macOS /bin/bash 3.2.
+# Also runs unchanged on GitHub's macOS runners (.github/workflows/ci.yml), so a step must not need anything only the VM has.
 
 set -euo pipefail
 
@@ -101,10 +102,17 @@ STEP_START=0
 LOCK_HELD=0
 SIGN_UNLOCKED=0
 SIGN_WORK_OWNED=0
+SIGN_SEARCH_JOINED=0
+SEARCH_OTHERS=()
 
 # Must stay the last thing printed, whatever ended the run.
 print_verdict() {
     local rc=$? secs=$((SECONDS - STEP_START))
+    # In a subshell, so that a failure in there cannot end this function before the verdict is printed.
+    if [[ $SIGN_SEARCH_JOINED -eq 1 ]]; then
+        ( leave_keychain_search ) >/dev/null 2>&1 \
+            || printf '    WARNING: the signing keychain may still be on the keychain search list of this user; the next step that signs takes it off\n'
+    fi
     if [[ $SIGN_UNLOCKED -eq 1 ]]; then security lock-keychain "$SIGN_KEYCHAIN" >/dev/null 2>&1 || true; fi
     # The work folder holds the private key; only the sign-setup run that made it may remove it.
     if [[ $SIGN_WORK_OWNED -eq 1 ]]; then rm -rf -- "$SIGN_WORK" || true; fi
@@ -856,17 +864,60 @@ read_sign_password() {
     printf '%s' "$pw"
 }
 
+# Fills SEARCH_OTHERS with this user's keychain search list, the signing keychain left out.
+read_other_keychains() {
+    local list line
+    list="$(security list-keychains -d user)" || die "cannot read the keychain search list of this user"
+    SEARCH_OTHERS=()
+    while IFS= read -r line; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line#\"}"
+        line="${line%\"}"
+        [[ -n "$line" && "$line" != "$SIGN_KEYCHAIN" ]] || continue
+        # A file name with a line break in it would otherwise reach security as a word of its own.
+        [[ "$line" == /* ]] || die "the keychain search list of this user has a line that is not an absolute path, so this step will not rewrite the list"
+        SEARCH_OTHERS+=("$line")
+    done <<< "$list"
+}
+
+# On GitHub's macOS 26 runner codesign did not find this keychain's identity while the keychain was off the user's
+# search list, even with --keychain naming it, and signed once it was on. The macOS 27 VM signs without that; why they
+# differ is not known. The keychain is on the list only between its unlock and its lock.
+join_keychain_search() {
+    read_other_keychains
+    SIGN_SEARCH_JOINED=1
+    security list-keychains -d user -s "$SIGN_KEYCHAIN" ${SEARCH_OTHERS[@]+"${SEARCH_OTHERS[@]}"} >/dev/null \
+        || die "cannot put the signing keychain on the keychain search list of this user"
+    printf '    the signing keychain is on the keychain search list of this user until it is locked again\n'
+}
+
+# Puts back the list that join_keychain_search read.
+leave_keychain_search() {
+    [[ $SIGN_SEARCH_JOINED -eq 1 ]] || return 0
+    local now
+    security list-keychains -d user -s ${SEARCH_OTHERS[@]+"${SEARCH_OTHERS[@]}"} >/dev/null \
+        || die "cannot take the signing keychain off the keychain search list of this user"
+    now="$(security list-keychains -d user)"
+    case "$now" in
+        *"$SIGN_KEYCHAIN"*) die "the signing keychain is still on the keychain search list of this user after taking it off. Stop here and have the log reviewed" ;;
+    esac
+    SIGN_SEARCH_JOINED=0
+    printf '    the signing keychain is off the keychain search list of this user\n'
+}
+
 # An unlock does not reliably outlive the SSH session, so every step that signs unlocks first; print_verdict locks
-# again. Must not be called inside $( ), or SIGN_UNLOCKED is lost.
+# again. Must not be called inside $( ), or SIGN_UNLOCKED and SIGN_SEARCH_JOINED are lost.
 unlock_sign_keychain() {
     local pw
     require_plain_sign_dir
     pw="$(read_sign_password)"
     SIGN_UNLOCKED=1
     security_stdin unlock-keychain "unlock-keychain -p $pw $SIGN_KEYCHAIN" "$pw"
+    join_keychain_search
 }
 
 lock_sign_keychain() {
+    leave_keychain_search
     security lock-keychain "$SIGN_KEYCHAIN" || die "cannot lock $SIGN_KEYCHAIN"
     SIGN_UNLOCKED=0
 }
@@ -931,7 +982,7 @@ subjectKeyIdentifier = hash
 EOF
 }
 
-# create-keychain adds the new keychain to the user's search list; nothing else in the VM is meant to find it there.
+# create-keychain may add the new keychain to the user's search list; it belongs there only while a step has it unlocked.
 restore_keychain_search() {
     local before="$1" before_default="$2" line now paths=()
     while IFS= read -r line; do

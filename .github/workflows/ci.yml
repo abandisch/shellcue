@@ -1,0 +1,98 @@
+name: CI
+
+# Runs the build VMs' own scripts (scripts/vm). They fetch node, pnpm, protoc and rustup-init by a pinned SHA-256;
+# the Rust toolchain (through rustup) and the Linux apt packages are not pinned.
+# Keep it free of third-party actions, caches and secrets; the token has no permissions.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  # Only pull requests share a group; a queued run on main would otherwise be dropped by the next one.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      # Stands in for the guest script's clone step, which needs a branch name.
+      - name: Check out the commit
+        run: |
+          git init --quiet "$HOME/shellcue"
+          cd "$HOME/shellcue"
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --quiet --depth 1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: tools
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux tools
+      - name: fetch
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux fetch
+      - name: web
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux web
+      - name: specs
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux specs
+      - name: rust-check
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux rust-check
+      - name: rust-test
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux rust-test
+      - name: build
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux build
+      - name: bundle
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux bundle
+      - name: Summary
+        if: always()
+        run: bash "$HOME/shellcue/scripts/ci/summary.sh" "Linux $RUNNER_ARCH"
+
+  macos:
+    name: macOS (arm64)
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      # Stands in for the guest script's clone step, which needs a branch name.
+      - name: Check out the commit
+        run: |
+          git init --quiet "$HOME/shellcue"
+          cd "$HOME/shellcue"
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --quiet --depth 1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: tools
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos tools
+      - name: fetch
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos fetch
+      - name: web
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos web
+      - name: specs
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos specs
+      - name: rust-check
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos rust-check
+      - name: rust-test
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos rust-test
+      - name: build
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos build
+      # A throwaway identity made on the runner; the release key never reaches this workflow.
+      - name: sign-setup
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos sign-setup
+      - name: bundle
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos bundle
+      - name: Summary
+        if: always()
+        run: bash "$HOME/shellcue/scripts/ci/summary.sh" "macOS $RUNNER_ARCH"
