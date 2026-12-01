@@ -46,14 +46,21 @@ fn help_all_flag_has_status_code_zero() -> Result<()> {
 }
 
 #[test]
-fn update_prints_not_available_with_status_code_zero() -> Result<()> {
+fn update_prints_version_and_where_releases_are_with_status_code_zero() -> Result<()> {
     for name in ["update", "upgrade"] {
         cli()
             .arg(name)
             .env_remove("SHELLCUE_LOG_STDOUT")
             .assert()
             .success()
-            .stdout("Updating is not available in this build yet.\n");
+            .stdout(concat!(
+                "This is ShellCue ",
+                env!("CARGO_PKG_VERSION"),
+                ".\n",
+                "ShellCue does not check for, download or install updates itself.\n",
+                "To update, find a newer release at https://github.com/abandisch/shellcue/releases ",
+                "and run its install command.\n",
+            ));
     }
     Ok(())
 }

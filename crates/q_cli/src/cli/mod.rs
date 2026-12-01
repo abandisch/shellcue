@@ -115,7 +115,7 @@ pub enum CliRootCommands {
         #[arg(long, short = 'y')]
         no_confirm: bool,
     },
-    /// Not available yet
+    /// Show the installed version and where to find new releases
     #[command(alias("upgrade"))]
     Update,
     /// Run diagnostic tests
@@ -166,6 +166,8 @@ const HELP_TEXT: &str = color_print::cstr! {"
  <black!>❯</black!> shellcue --help-all
 ㅤ
 "};
+
+const RELEASES_URL: &str = "https://github.com/abandisch/shellcue/releases";
 
 #[derive(Debug, Parser, PartialEq, Default)]
 #[command(version, about, name = CLI_BINARY_NAME, help_template = HELP_TEXT)]
@@ -223,7 +225,9 @@ impl Cli {
                 },
                 CliRootCommands::Uninstall { no_confirm } => uninstall::uninstall_command(no_confirm).await,
                 CliRootCommands::Update => {
-                    println!("Updating is not available in this build yet.");
+                    println!("This is {PRODUCT_NAME} {}.", env!("CARGO_PKG_VERSION"));
+                    println!("{PRODUCT_NAME} does not check for, download or install updates itself.");
+                    println!("To update, find a newer release at {RELEASES_URL} and run its install command.");
                     Ok(ExitCode::SUCCESS)
                 },
                 CliRootCommands::Diagnostic(args) => args.execute().await,
