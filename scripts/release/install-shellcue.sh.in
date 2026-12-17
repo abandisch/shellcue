@@ -1,0 +1,296 @@
+#!/bin/sh
+# Installs ShellCue @VERSION@ from the GitHub release @TAG@ on macOS (Apple Silicon) or on Debian and Ubuntu.
+# Rendered by scripts/release/prepare.sh, which fills in the SHA-256 of every file this script may install.
+# Everything runs from main, the last line, so a truncated download does nothing.
+
+set -eu
+
+constants() {
+    TAG='@TAG@'
+    VERSION='@VERSION@'
+    DMG_SHA256='@DMG_SHA256@'
+    DEB_ARM64_SHA256='@DEB_ARM64_SHA256@'
+    DEB_AMD64_SHA256='@DEB_AMD64_SHA256@'
+    BASE_URL="https://github.com/abandisch/shellcue/releases/download/$TAG"
+    APP='/Applications/ShellCue.app'
+    STAGED="/Applications/.ShellCue.app.new.$$"
+    ASIDE="/Applications/.ShellCue.app.old.$$"
+}
+
+say() {
+    printf '%s\n' "$*"
+}
+
+die() {
+    printf 'install-shellcue.sh: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    cat <<EOF
+usage: sh install-shellcue.sh [--file PATH] [--yes]
+
+Installs ShellCue $VERSION (release $TAG). It says what it will do and asks before it downloads or changes anything.
+
+  --file PATH  install this already downloaded release file instead of downloading it; its SHA-256 is still checked
+  --yes        answer this script's own question with yes (sudo may still ask for a password)
+  --help       show this text
+EOF
+}
+
+# Puts back what a run that stops half-way leaves; runs on every exit.
+cleanup() {
+    if [ "$attached" = 1 ]; then
+        hdiutil detach -quiet "$tmp/mnt" >/dev/null 2>&1 || hdiutil detach -force -quiet "$tmp/mnt" >/dev/null 2>&1 || true
+    fi
+    if [ "$staging" = 1 ]; then
+        rm -rf "$STAGED" || true
+    fi
+    if [ "$aside" = 1 ]; then
+        if [ -e "$APP" ]; then
+            rm -rf "$ASIDE" || true
+        else
+            mv "$ASIDE" "$APP" || printf 'install-shellcue.sh: could not put the earlier ShellCue back; it is in %s\n' "$ASIDE" >&2
+        fi
+    fi
+    if [ -n "$tmp" ]; then
+        rm -rf "$tmp" || true
+    fi
+}
+
+sha256_of() {
+    if [ "$os" = macos ]; then
+        sum=$(shasum -a 256 "$1")
+    else
+        sum=$(sha256sum "$1")
+    fi
+    printf '%s' "${sum%% *}"
+}
+
+confirm() {
+    if [ "$yes" = 1 ]; then
+        say "Continue? [y/N] yes (--yes)"
+        return 0
+    fi
+    [ -t 0 ] || die "there is no terminal to ask whether to continue, so nothing was changed. To install without the question, run it again with --yes"
+    printf 'Continue? [y/N] '
+    answer=''
+    read -r answer || true
+    case "$answer" in
+        y|Y|yes|Yes|YES) ;;
+        *) say "Stopped. Nothing was changed."; exit 1 ;;
+    esac
+}
+
+# Downloads the asset, or copies the given file, into the temporary folder and checks its SHA-256.
+fetch() {
+    if [ -n "$file" ]; then
+        say "Copying $file"
+        cp -- "$file" "$tmp/$asset"
+    elif [ "$os" = macos ]; then
+        say "Downloading $url"
+        curl --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 30 --retry 3 \
+            --speed-limit 1024 --speed-time 60 -fL -o "$tmp/$asset" "$url"
+    else
+        say "Downloading $url"
+        wget -O "$tmp/$asset" "$url"
+    fi
+    actual=$(sha256_of "$tmp/$asset")
+    if [ "$actual" != "$expected" ]; then
+        printf '\ninstall-shellcue.sh: REFUSED: the SHA-256 of %s is not the one this release names.\n' "$what" >&2
+        printf '  expected: %s\n  actual:   %s\n' "$expected" "$actual" >&2
+        printf 'The file is not the one published with ShellCue %s. Nothing was installed.\n' "$TAG" >&2
+        exit 1
+    fi
+    say "SHA-256 checked: $actual"
+}
+
+plan_source() {
+    if [ -n "$file" ]; then
+        say "- copy the file you gave into a temporary folder: $file"
+        say "- check that its SHA-256 is $expected, and stop if it is not"
+    else
+        say "- download $asset into a temporary folder from $url"
+        say "- check that its SHA-256 is $expected, and stop if it is not"
+    fi
+}
+
+running() {
+    pgrep -u "$(id -u)" -f "$APP/Contents/MacOS/shellcue-desktop" >/dev/null 2>&1
+}
+
+install_macos() {
+    [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ] \
+        || die "ShellCue needs a Mac with Apple Silicon, and this Mac does not report one. Macs with an Intel processor are not supported."
+    [ -w /Applications ] \
+        || die "this account cannot write to /Applications. Installing ShellCue there needs an administrator account; nothing was changed."
+    replacing=0
+    if [ -e "$APP" ] || [ -L "$APP" ]; then
+        [ -d "$APP" ] && [ ! -L "$APP" ] || die "$APP exists but is not an app folder; nothing was changed."
+        [ -z "$(find "$APP" ! -user "$(id -u)" -print 2>/dev/null | head -n 1)" ] \
+            || die "$APP holds files that belong to another user, so this account cannot replace it; nothing was changed."
+        replacing=1
+    fi
+    asset="ShellCue-$VERSION-arm64.dmg"
+    url="$BASE_URL/$asset"
+    expected="$DMG_SHA256"
+    what="the disk image"
+
+    say "This will install ShellCue $VERSION (release $TAG) on this Mac:"
+    plan_source
+    say "- open the disk image read-only, copy ShellCue.app out of it under the hidden name $STAGED,"
+    say "  and check the code signature of that copy"
+    if [ "$replacing" = 1 ]; then
+        say "- quit the ShellCue in $APP if it is running"
+        say "- move the ShellCue now in $APP aside under the hidden name $ASIDE,"
+        say "  move the new copy to $APP, and delete the old one"
+    else
+        say "- move the new copy to $APP"
+    fi
+    say "It does not use sudo. It removes the temporary folder at the end."
+    confirm
+
+    tmp=$(mktemp -d)
+    fetch
+
+    mkdir "$tmp/mnt"
+    attached=1
+    hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$tmp/mnt" "$tmp/$asset" >/dev/null
+    [ -d "$tmp/mnt/ShellCue.app" ] && [ ! -L "$tmp/mnt/ShellCue.app" ] || die "the disk image holds no ShellCue.app; nothing was installed."
+    [ ! -e "$STAGED" ] && [ ! -L "$STAGED" ] || die "$STAGED already exists; nothing was installed."
+    staging=1
+    ditto "$tmp/mnt/ShellCue.app" "$STAGED"
+    codesign --verify --strict --deep "$STAGED" || die "the app's code signature does not verify; nothing was installed."
+    hdiutil detach -quiet "$tmp/mnt" >/dev/null 2>&1 || true
+    attached=0
+
+    if [ "$replacing" = 1 ] && running; then
+        say "ShellCue is running; quitting it."
+        "$APP/Contents/MacOS/shellcue" quit || true
+        waited=0
+        while running; do
+            [ "$waited" -lt 10 ] || die "ShellCue is still running after 10 seconds. Quit it by hand, then run this again; the installed ShellCue was not replaced."
+            sleep 1
+            waited=$((waited + 1))
+        done
+    fi
+
+    if [ -e "$APP" ] || [ -L "$APP" ]; then
+        [ ! -e "$ASIDE" ] && [ ! -L "$ASIDE" ] || die "$ASIDE already exists; the installed ShellCue was not replaced."
+        mv "$APP" "$ASIDE" || die "could not move the installed ShellCue aside; it was not replaced."
+        aside=1
+    fi
+    mv "$STAGED" "$APP" || die "could not move the new app into $APP; nothing was installed."
+    staging=0
+    if [ "$aside" = 1 ]; then
+        rm -rf "$ASIDE" || say "Could not delete the earlier version, moved aside to $ASIDE; delete it by hand."
+        aside=0
+    fi
+
+    say ""
+    say "ShellCue $VERSION is installed in $APP. It was not started."
+    if xattr -p com.apple.quarantine "$APP" >/dev/null 2>&1; then
+        say "Note: the app carries the quarantine mark (com.apple.quarantine) that macOS puts on downloaded files, so macOS may refuse to open it."
+    fi
+    say "To start it, run:   open $APP"
+    say "The first start opens setup."
+    if [ "$replacing" = 1 ]; then
+        say "Terminals opened before this install keep running the earlier version's terminal program until they are closed."
+    fi
+}
+
+install_linux() {
+    command -v dpkg >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1 \
+        || die "this system has no dpkg or no apt-get. ShellCue's Linux package is for Debian and Ubuntu only; nothing was changed."
+    arch=$(dpkg --print-architecture)
+    case "$arch" in
+        arm64) expected="$DEB_ARM64_SHA256" ;;
+        amd64) expected="$DEB_AMD64_SHA256" ;;
+        *) die "ShellCue has packages for arm64 and amd64 only; this system is $arch. Nothing was changed." ;;
+    esac
+    command -v sudo >/dev/null 2>&1 || die "sudo is not installed; this script needs it to run apt-get. Nothing was changed."
+    asset="shellcue_${VERSION}_$arch.deb"
+    url="$BASE_URL/$asset"
+    what="the package"
+    if [ -z "$file" ]; then
+        command -v wget >/dev/null 2>&1 \
+            || die "wget is not installed. Install it, or download $url yourself and run this script with --file and that file. Nothing was changed."
+    fi
+    if [ "$yes" = 1 ]; then
+        apt_yes=' -y'
+    else
+        apt_yes=''
+    fi
+
+    say "Linux support is experimental."
+    if [ "$arch" = arm64 ]; then
+        say "The arm64 package has been used on a desktop only in two virtual machines."
+    else
+        say "The amd64 package was built and unit-tested on GitHub, but has never been run on a desktop."
+    fi
+    say "This will install ShellCue $VERSION (release $TAG) on this computer:"
+    plan_source
+    say "- install it with: sudo apt-get install$apt_yes <the file, in a temporary folder>"
+    say "  apt-get may install libraries the package needs, and sudo may ask for your password."
+    say "- if ShellCue is running, installing over it stops it"
+    confirm
+
+    tmp=$(mktemp -d)
+    # apt-get reads the package as its own _apt user.
+    chmod 755 "$tmp"
+    fetch
+    chmod 644 "$tmp/$asset"
+
+    if [ "$yes" = 1 ]; then
+        set -- sudo apt-get install -y "$tmp/$asset"
+    else
+        set -- sudo apt-get install "$tmp/$asset"
+    fi
+    say "Running: $*"
+    "$@"
+
+    say ""
+    say "ShellCue $VERSION is installed. Next step, run:   shellcue setup"
+    say "On GNOME with Wayland, one log-out and log-in is needed after the package is installed before the GNOME Shell extension can load. See \"Linux status\" in the README."
+}
+
+main() {
+    constants
+    file=''
+    yes=0
+    tmp=''
+    attached=0
+    staging=0
+    aside=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --file)
+                [ $# -ge 2 ] && [ -n "$2" ] || die "--file needs a path"
+                file="$2"
+                shift 2
+                ;;
+            --yes) yes=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            *) usage >&2; die "unknown option: $1" ;;
+        esac
+    done
+    if [ -n "$file" ]; then
+        [ -f "$file" ] || die "$file is not a file"
+    fi
+    case "$(uname -s)" in
+        Darwin) os=macos ;;
+        Linux) os=linux ;;
+        *) die "ShellCue runs on macOS and on Debian or Ubuntu Linux only; this system is $(uname -s)." ;;
+    esac
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 129' HUP
+    trap 'exit 143' TERM
+    if [ "$os" = macos ]; then
+        install_macos
+    else
+        install_linux
+    fi
+}
+
+main "$@"

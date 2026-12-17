@@ -21,6 +21,11 @@ LOCK_DIR="$HOME/.shellcue-mac-guest.lock"
 TEST_LIMIT_SECS=5400
 STAMPS="$SRC/build/stamps"
 OUT="$SRC/build/macos"
+# What assemble hands to sign-packed, which may run on another machine; change together with .github/workflows/release.yml.
+UNSIGNED="$SRC/build/unsigned"
+UNSIGNED_TAR="$UNSIGNED/ShellCue-unsigned.tar"
+# The public half of the release signing identity, relative to the checkout.
+RELEASE_CERT="scripts/release/certificate.pem"
 APP_BUNDLE_ID="com.bandisch-apps.shellcue"
 IME_BUNDLE_ID="com.bandisch-apps.inputmethod.shellcue"
 # Apple Silicon needs macOS 11 or later; Rust's own floor for this target is the same.
@@ -58,7 +63,7 @@ PNPM_URL="https://github.com/pnpm/pnpm/releases/download/v$PNPM_VERSION/pnpm-dar
 PROTOC_URL="https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-osx-aarch_64.zip"
 RUSTUP_URL="https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$RUST_TRIPLE/rustup-init"
 
-STEPS="tools clone fetch web specs rust-check rust-test build sign-setup bundle info"
+STEPS="tools clone fetch web specs rust-check rust-test build sign-setup bundle assemble sign-import sign-packed info"
 
 usage() {
     cat <<'EOF'
@@ -83,6 +88,13 @@ Runs inside the ShellCue macOS build VM (Apple Silicon). Steps:
                            which must have succeeded at the checked-out commit; sign it with the identity from sign-setup
                            (hardened runtime, no entitlements, no timestamp, not notarised); then make ShellCue.dmg.
                            The disk image itself is not signed. The app and the disk image stay in the VM.
+  assemble                 the first half of bundle, without a signing identity: assemble the app, start its command-line
+                           program once, and pack the app into ~/shellcue/build/unsigned/ShellCue-unsigned.tar
+  sign-import              for GitHub Actions: make the signing keychain from the release identity in the environment
+                           variables SHELLCUE_RELEASE_P12_BASE64 and SHELLCUE_RELEASE_P12_PASSWORD, which must match
+                           scripts/release/certificate.pem. Refuses to replace an existing identity.
+  sign-packed              the second half of bundle: unpack the tar that assemble made, check what it holds, sign it with
+                           the identity from sign-setup or sign-import, and make ShellCue.dmg. Runs nothing from the tar.
   info                    OS, arch, Command Line Tools, tool versions, disk free, signing identity, checked-out commit, git status
 
 Every step first refuses to run if the VM has a shared or network folder mounted. Every step except info also
@@ -114,7 +126,7 @@ print_verdict() {
             || printf '    WARNING: the signing keychain may still be on the keychain search list of this user; the next step that signs takes it off\n'
     fi
     if [[ $SIGN_UNLOCKED -eq 1 ]]; then security lock-keychain "$SIGN_KEYCHAIN" >/dev/null 2>&1 || true; fi
-    # The work folder holds the private key; only the sign-setup run that made it may remove it.
+    # The work folder holds the private key; only the run that made it may remove it.
     if [[ $SIGN_WORK_OWNED -eq 1 ]]; then rm -rf -- "$SIGN_WORK" || true; fi
     if [[ $LOCK_HELD -eq 1 ]]; then rm -rf -- "$LOCK_DIR" || true; fi
     if [[ $rc -eq 0 ]]; then
@@ -764,6 +776,13 @@ EOF
     plutil -lint -- "$file" >/dev/null || die "$file is not a valid property list"
 }
 
+check_ime_plist() {
+    plutil -lint -- "$1" >/dev/null || die "$1 is not a valid property list"
+    require_plist_value "$1" CFBundleIdentifier "$IME_BUNDLE_ID"
+    require_plist_value "$1" CFBundleExecutable "$IME_PROGRAM"
+    require_plist_value "$1" CFBundleShortVersionString "$2"
+}
+
 assemble_app() {
     local app="$1" version="$2" c="$1/Contents" ime="$1/Contents/Helpers/ShellCueInputMethod.app/Contents"
     local ime_plist="crates/fig_input_method/Info.plist" pair pkg name
@@ -785,10 +804,7 @@ assemble_app() {
 
     # The input method's build.rs writes its Info.plist into the crate folder on every build of that crate.
     [[ -f "$ime_plist" && ! -L "$ime_plist" ]] || die "$ime_plist is missing; run the 'build' step"
-    plutil -lint -- "$ime_plist" >/dev/null || die "$ime_plist is not a valid property list"
-    require_plist_value "$ime_plist" CFBundleIdentifier "$IME_BUNDLE_ID"
-    require_plist_value "$ime_plist" CFBundleExecutable "$IME_PROGRAM"
-    require_plist_value "$ime_plist" CFBundleShortVersionString "$version"
+    check_ime_plist "$ime_plist" "$version"
     require_arm64 "target/release/$IME_PROGRAM"
     cp -- "target/release/$IME_PROGRAM" "$ime/MacOS/$IME_PROGRAM"
     cp -- "$ime_plist" "$ime/Info.plist"
@@ -1003,35 +1019,23 @@ restore_keychain_search() {
         || die "making the signing keychain changed this user's default keychain from '$before_default' to '$now'. Stop here and have the log reviewed"
 }
 
-step_sign_setup() {
-    require_no_args "$@"
-    check_command_line_tools
-    require_plain_sign_dir
-    local pw p12pw sha1 before_list before_default
-    if [[ -e "$SIGN_READY" || -L "$SIGN_READY" ]]; then
-        die "this VM already has a signing identity (certificate SHA-1 $(read_sign_ready || printf 'unreadable')), and this step never replaces one: a new certificate makes macOS forget every permission granted to ShellCue. To replace it on purpose, in the VM's own Terminal run: rm -rf $SIGN_DIR   and then, on the Mac: scripts/vm/mac-host.sh step sign-setup   That destroys the old key, which has no copy, and bundle cannot sign until sign-setup has succeeded again"
-    fi
+# The folder and everything made in it are private to this user; the key is in $SIGN_WORK until it is in the keychain.
+make_sign_dir() {
     if [[ -e "$SIGN_DIR" || -L "$SIGN_DIR" ]]; then
-        printf -- '--> removing what a sign-setup that did not finish left behind: %s\n' "$SIGN_DIR"
+        printf -- '--> removing what an earlier run that did not finish left behind: %s\n' "$SIGN_DIR"
         rm -rf -- "$SIGN_DIR"
     fi
-    printf -- '--> if this step fails, nothing usable is left and it is safe to run again: scripts/vm/mac-host.sh step sign-setup\n'
     umask 077
     mkdir -- "$SIGN_DIR"
     mkdir -- "$SIGN_WORK"
     SIGN_WORK_OWNED=1
     printf '    openssl: %s\n' "$(/usr/bin/openssl version)"
+}
 
-    printf -- '--> making the key and the self-signed certificate "%s" (RSA 2048, %s days)\n' "$SIGN_NAME" "$SIGN_DAYS"
-    write_cert_request "$SIGN_WORK/req.cnf"
-    /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days "$SIGN_DAYS" -config "$SIGN_WORK/req.cnf" \
-        -keyout "$SIGN_WORK/key.pem" -out "$SIGN_CERT"
-    sha1="$(cert_sha1 "$SIGN_CERT")"
-    /usr/bin/openssl rand -hex 32 > "$SIGN_WORK/p12-password"
-    /usr/bin/openssl pkcs12 -export -inkey "$SIGN_WORK/key.pem" -in "$SIGN_CERT" -name "$SIGN_NAME" \
-        -out "$SIGN_WORK/identity.p12" -passout "file:$SIGN_WORK/p12-password"
-    p12pw="$(< "$SIGN_WORK/p12-password")"
-
+# Moves the identity in $SIGN_WORK/identity.p12 into a new keychain, deletes its files and leaves the keychain
+# unlocked. Must not be called inside $( ), like unlock_sign_keychain.
+fill_sign_keychain() {
+    local p12pw="$1" sha1="$2" pw before_list before_default
     printf -- '--> making the signing keychain %s\n' "$SIGN_KEYCHAIN"
     /usr/bin/openssl rand -hex 32 > "$SIGN_PASS_FILE"
     pw="$(read_sign_password)"
@@ -1047,10 +1051,50 @@ step_sign_setup() {
     security_stdin import "import $SIGN_WORK/identity.p12 -k $SIGN_KEYCHAIN -f pkcs12 -P $p12pw -x -T /usr/bin/codesign" "$p12pw" "$pw"
     security_stdin set-key-partition-list "set-key-partition-list -S apple-tool:,apple: -s -k $pw $SIGN_KEYCHAIN" "$pw"
     rm -f -- "$SIGN_WORK/key.pem" "$SIGN_WORK/identity.p12" "$SIGN_WORK/p12-password"
-    printf '    the key file and its packaged copy are deleted; the key now exists only in the keychain\n'
+    printf '    the key files in %s are deleted; signing uses the copy in the keychain\n' "$SIGN_WORK"
     printf '    (limit: on this kind of disk a deleted file is unlinked, not overwritten)\n'
     require_identity_listed "$sha1"
     prove_key_usable "$sha1"
+}
+
+# What a later signing step does: start locked, unlock from the password file, use the key.
+prove_key_reopens() {
+    lock_sign_keychain
+    unlock_sign_keychain
+    prove_key_usable "$1"
+    lock_sign_keychain
+}
+
+record_sign_identity() {
+    rm -rf -- "$SIGN_WORK"
+    SIGN_WORK_OWNED=0
+    printf '%s\n' "$1" > "$SIGN_READY"
+    printf '    certificate:\n'
+    /usr/bin/openssl x509 -in "$SIGN_CERT" -noout -subject -dates -fingerprint -sha256 | sed 's/^/      /'
+}
+
+step_sign_setup() {
+    require_no_args "$@"
+    check_command_line_tools
+    require_plain_sign_dir
+    local p12pw sha1
+    if [[ -e "$SIGN_READY" || -L "$SIGN_READY" ]]; then
+        die "this VM already has a signing identity (certificate SHA-1 $(read_sign_ready || printf 'unreadable')), and this step never replaces one: a new certificate makes macOS forget every permission granted to ShellCue. To replace it on purpose, in the VM's own Terminal run: rm -rf $SIGN_DIR   and then, on the Mac: scripts/vm/mac-host.sh step sign-setup   That destroys the old key, which has no copy, and bundle cannot sign until sign-setup has succeeded again"
+    fi
+    printf -- '--> if this step fails, nothing usable is left and it is safe to run again: scripts/vm/mac-host.sh step sign-setup\n'
+    make_sign_dir
+
+    printf -- '--> making the key and the self-signed certificate "%s" (RSA 2048, %s days)\n' "$SIGN_NAME" "$SIGN_DAYS"
+    write_cert_request "$SIGN_WORK/req.cnf"
+    /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days "$SIGN_DAYS" -config "$SIGN_WORK/req.cnf" \
+        -keyout "$SIGN_WORK/key.pem" -out "$SIGN_CERT"
+    sha1="$(cert_sha1 "$SIGN_CERT")"
+    /usr/bin/openssl rand -hex 32 > "$SIGN_WORK/p12-password"
+    /usr/bin/openssl pkcs12 -export -inkey "$SIGN_WORK/key.pem" -in "$SIGN_CERT" -name "$SIGN_NAME" \
+        -out "$SIGN_WORK/identity.p12" -passout "file:$SIGN_WORK/p12-password"
+    p12pw="$(< "$SIGN_WORK/p12-password")"
+
+    fill_sign_keychain "$p12pw" "$sha1"
 
     printf -- '--> trial: signing and running a throwaway program with the new identity\n'
     printf 'int main(void) { return 0; }\n' > "$SIGN_WORK/trial.c"
@@ -1061,21 +1105,57 @@ step_sign_setup() {
         || die "the signed trial program did not start (exit status $?): a program signed this way (with Apple's 'hardened runtime' protection) does not run. No identity was recorded. Stop here and have the log reviewed; do not run bundle"
     printf '    the signed trial program started and exited 0\n'
 
-    # What bundle does in a later session: start locked, unlock from the password file, use the key.
-    lock_sign_keychain
-    unlock_sign_keychain
-    prove_key_usable "$sha1"
-    lock_sign_keychain
-    rm -rf -- "$SIGN_WORK"
-    SIGN_WORK_OWNED=0
-
-    printf '%s\n' "$sha1" > "$SIGN_READY"
-    printf '    certificate:\n'
-    /usr/bin/openssl x509 -in "$SIGN_CERT" -noout -subject -dates -fingerprint -sha256 | sed 's/^/      /'
+    prove_key_reopens "$sha1"
+    record_sign_identity "$sha1"
     printf -- '--> signing identity ready in %s: a self-signed certificate, fingerprint (SHA-1) %s\n' "$SIGN_DIR" "$sha1"
     printf -- '--> every bundle run prints that fingerprint; it must never change between runs\n'
     printf -- '--> the key stays in this VM and has no copy: if the VM is lost, a new certificate is made and ShellCue must be granted its permissions again\n'
     printf -- '--> next, on the Mac (after specs and build): scripts/vm/mac-host.sh step bundle\n'
+}
+
+cert_der_sha256() {
+    local sum
+    sum="$(/usr/bin/openssl x509 -in "$1" -outform DER | shasum -a 256)" || die "cannot read the certificate $1"
+    printf '%s' "${sum%% *}"
+}
+
+# The release identity comes from GitHub's protected environment; nothing it holds may reach a command line or the log.
+step_sign_import() {
+    require_no_args "$@"
+    local p12_base64="${SHELLCUE_RELEASE_P12_BASE64:-}" p12pw="${SHELLCUE_RELEASE_P12_PASSWORD:-}"
+    unset SHELLCUE_RELEASE_P12_BASE64 SHELLCUE_RELEASE_P12_PASSWORD
+    check_command_line_tools
+    enter_src
+    require_clean_tree
+    require_plain_sign_dir
+    local sha1 got want pw_re='^[0-9a-f]{64}$' base64_re='^[A-Za-z0-9+/]+=*$'
+    [[ ! -e "$SIGN_READY" && ! -L "$SIGN_READY" ]] \
+        || die "this machine already has a signing identity in $SIGN_DIR, and this step never replaces one"
+    [[ -n "$p12_base64" && -n "$p12pw" ]] \
+        || die "SHELLCUE_RELEASE_P12_BASE64 or SHELLCUE_RELEASE_P12_PASSWORD is not set or is empty; on GitHub both are secrets of the environment release (Settings > Environments > release)"
+    p12_base64="${p12_base64//[[:space:]]/}"
+    p12pw="${p12pw//[[:space:]]/}"
+    [[ "$p12_base64" =~ $base64_re ]] || die "SHELLCUE_RELEASE_P12_BASE64 is not base64 text"
+    [[ "$p12pw" =~ $pw_re ]] || die "SHELLCUE_RELEASE_P12_PASSWORD is not the 64 hex characters scripts/release/make-signing-key.sh wrote"
+    [[ -f "$RELEASE_CERT" && ! -L "$RELEASE_CERT" ]] || die "$RELEASE_CERT is missing or is not a regular file"
+
+    make_sign_dir
+    printf '%s' "$p12pw" > "$SIGN_WORK/p12-password"
+    printf '%s' "$p12_base64" | /usr/bin/openssl base64 -d -A > "$SIGN_WORK/identity.p12"
+    /usr/bin/openssl pkcs12 -in "$SIGN_WORK/identity.p12" -passin "file:$SIGN_WORK/p12-password" -nokeys -clcerts -out "$SIGN_WORK/imported.pem" \
+        || die "cannot open the release identity with its password"
+    want="$(cert_der_sha256 "$RELEASE_CERT")"
+    got="$(cert_der_sha256 "$SIGN_WORK/imported.pem")"
+    printf '    certificate sha256, in %s: %s\n' "$RELEASE_CERT" "$want"
+    [[ "$got" == "$want" ]] || die "the release identity holds another certificate than $RELEASE_CERT: $got. The secret and the committed certificate must come from the same run of scripts/release/make-signing-key.sh"
+    /usr/bin/openssl x509 -in "$RELEASE_CERT" -out "$SIGN_CERT"
+    /usr/bin/openssl x509 -in "$SIGN_CERT" -noout -checkend 0 >/dev/null || die "the release certificate has expired"
+    sha1="$(cert_sha1 "$SIGN_CERT")"
+
+    fill_sign_keychain "$p12pw" "$sha1"
+    prove_key_reopens "$sha1"
+    record_sign_identity "$sha1"
+    printf -- '--> release signing identity ready in %s, fingerprint (SHA-1) %s\n' "$SIGN_DIR" "$sha1"
 }
 
 require_sign_identity() {
@@ -1093,7 +1173,7 @@ require_sign_identity() {
 }
 
 sign_app() {
-    local app="$1" sha1="$2" version="$3" c="$1/Contents" ime_app="$1/Contents/Helpers/ShellCueInputMethod.app" said
+    local app="$1" sha1="$2" c="$1/Contents" ime_app="$1/Contents/Helpers/ShellCueInputMethod.app"
     unlock_sign_keychain
     require_identity_listed "$sha1"
     prove_key_usable "$sha1"
@@ -1113,13 +1193,18 @@ sign_app() {
     check_signed "$c/MacOS/shellcue" "$CLI_SIGN_ID" "$sha1"
     check_signed "$c/MacOS/shellcue-term" "$TERM_SIGN_ID" "$sha1"
     check_signed "$app" "$APP_BUNDLE_ID" "$sha1"
-    # Proves a program signed this way still starts; --version prints and exits before the program does anything else.
-    said="$(cd / && run_limited 60 env -i HOME="$HOME" PATH="$PATH" "$c/MacOS/shellcue" --version)" \
-        || die "the signed command-line program did not start, or did not exit within 60 seconds. Stop here and have the log reviewed"
-    printf '    the signed command-line program starts and says: %s\n' "${said:0:200}"
+}
+
+# Runs third-party code, so sign-packed must never call it: there the release key is on the machine.
+# --version prints and exits before the program does anything else.
+prove_cli_starts() {
+    local app="$1" version="$2" said
+    said="$(cd / && run_limited 60 env -i HOME="$HOME" PATH="$PATH" "$app/Contents/MacOS/shellcue" --version)" \
+        || die "the command-line program in $app did not start, or did not exit within 60 seconds. Stop here and have the log reviewed"
+    printf '    the command-line program starts and says: %s\n' "${said:0:200}"
     case "$said" in
         *"$version"*) ;;
-        *) die "the signed command-line program did not report version $version" ;;
+        *) die "the command-line program in $app did not report version $version" ;;
     esac
 }
 
@@ -1136,27 +1221,15 @@ make_dmg() {
     rm -rf -- "$root"
 }
 
-step_bundle() {
-    require_no_args "$@"
-    check_command_line_tools
-    enter_src
-    require_clean_tree
-    require_stamps web specs build
-    local version app="$OUT/ShellCue.app" dmg="$OUT/ShellCue.dmg" f sum tree sha1
-    version="$(workspace_version)"
-    sha1="$(require_sign_identity)"
-    printf -- '--> version %s, bundle id %s, signing certificate SHA-1 %s\n' "$version" "$APP_BUNDLE_ID" "$sha1"
-
+clear_out() {
     [[ "$OUT" == "$HOME/shellcue/build/macos" ]] || die "refusing to clear an unexpected output folder: $OUT"
     rm -rf -- "$OUT"
     mkdir -p -- "$OUT"
-    assemble_app "$app" "$version"
+}
 
-    printf '    Info.plist:\n'
-    plutil -p -- "$app/Contents/Info.plist" | sed 's/^/      /'
-    printf -- '--> assembled %s; signing it\n' "$app"
-    sign_app "$app" "$sha1" "$version"
-
+# Describes the signed app, then makes the disk image from it.
+image_signed_app() {
+    local app="$1" sha1="$2" dmg="$OUT/ShellCue.dmg" f sum tree
     # Signing rewrites the programs and adds the seal, so these figures describe the signed app.
     printf '    programs:\n'
     for f in MacOS/shellcue-desktop MacOS/shellcue MacOS/shellcue-term "Helpers/ShellCueInputMethod.app/Contents/MacOS/$IME_PROGRAM"; do
@@ -1174,7 +1247,104 @@ step_bundle() {
     printf '%s  ShellCue.dmg\n' "$sum" > "$dmg.sha256"
     printf '    disk image size: %s\n' "$(du -h -- "$dmg" | cut -f1)"
     printf -- '--> disk image %s sha256 %s\n' "$dmg" "$sum"
+}
+
+step_bundle() {
+    require_no_args "$@"
+    check_command_line_tools
+    enter_src
+    require_clean_tree
+    require_stamps web specs build
+    local version app="$OUT/ShellCue.app" sha1
+    version="$(workspace_version)"
+    sha1="$(require_sign_identity)"
+    printf -- '--> version %s, bundle id %s, signing certificate SHA-1 %s\n' "$version" "$APP_BUNDLE_ID" "$sha1"
+
+    clear_out
+    assemble_app "$app" "$version"
+
+    printf '    Info.plist:\n'
+    plutil -p -- "$app/Contents/Info.plist" | sed 's/^/      /'
+    printf -- '--> assembled %s; signing it\n' "$app"
+    sign_app "$app" "$sha1"
+    prove_cli_starts "$app" "$version"
+    image_signed_app "$app" "$sha1"
     printf -- '--> the app and the disk image stay in the VM; nothing is copied to the Mac\n'
+}
+
+step_assemble() {
+    require_no_args "$@"
+    check_command_line_tools
+    enter_src
+    require_clean_tree
+    require_stamps web specs build
+    local version app="$UNSIGNED/ShellCue.app"
+    version="$(workspace_version)"
+    printf -- '--> version %s, bundle id %s, unsigned\n' "$version" "$APP_BUNDLE_ID"
+    [[ "$UNSIGNED" == "$HOME/shellcue/build/unsigned" ]] || die "refusing to clear an unexpected output folder: $UNSIGNED"
+    rm -rf -- "$UNSIGNED"
+    mkdir -p -- "$UNSIGNED"
+    assemble_app "$app" "$version"
+    prove_cli_starts "$app" "$version"
+    # COPYFILE_DISABLE keeps extended attributes, which macOS adds by itself, out of the tar as well.
+    COPYFILE_DISABLE=1 tar --no-xattrs --no-acls --no-fflags --uid 0 --gid 0 -cf "$UNSIGNED_TAR" -C "$UNSIGNED" ShellCue.app
+    printf -- '--> unsigned app %s sha256 %s\n' "$UNSIGNED_TAR" "$(sha256_of "$UNSIGNED_TAR")"
+}
+
+require_held() {
+    local dir="$1" want="$2" held
+    held="$(cd "$dir" && find . -mindepth 1 -maxdepth 1 | LC_ALL=C sort | tr '\n' ' ')"
+    [[ "$held" == "$want " ]] || die "$dir must hold exactly '$want'; it holds: $held"
+}
+
+# The tar was made where third-party code runs, so nothing in it is trusted: nothing but plain files and folders is
+# unpacked, only the places programs belong hold programs, and none of it is run.
+unpack_unsigned_app() {
+    local app="$1" version="$2" c="$1/Contents" listing odd ime_c="$1/Contents/Helpers/ShellCueInputMethod.app/Contents" pair
+    [[ -f "$UNSIGNED_TAR" && ! -L "$UNSIGNED_TAR" ]] || die "$UNSIGNED_TAR is missing or is not a regular file; the 'assemble' step makes it"
+    listing="$(LC_ALL=C tar -tvf "$UNSIGNED_TAR")" || die "cannot list $UNSIGNED_TAR"
+    odd="$(printf '%s\n' "$listing" | grep -v '^[-d]' | sed -n 1,5p || true)"
+    [[ -z "$odd" ]] || die "$UNSIGNED_TAR holds something that is neither a plain file nor a folder: $odd"
+    listing="$(LC_ALL=C tar -tf "$UNSIGNED_TAR")" || die "cannot list $UNSIGNED_TAR"
+    odd="$(printf '%s\n' "$listing" | grep -vE '^ShellCue\.app/' | sed -n 1,5p || true)"
+    [[ -z "$odd" ]] || die "$UNSIGNED_TAR holds something outside ShellCue.app: $odd"
+    odd="$(printf '%s\n' "$listing" | grep -E '(^|/)\.\.(/|$)' | sed -n 1,5p || true)"
+    [[ -z "$odd" ]] || die "$UNSIGNED_TAR holds a path with '..' in it: $odd"
+    tar --no-same-owner --no-same-permissions --no-acls --no-fflags --no-mac-metadata --no-xattrs -xf "$UNSIGNED_TAR" -C "$OUT"
+    odd="$(find "$app" \( \( ! -type f ! -type d \) -o -perm +7000 -o \( -type f -links +1 \) \) -print | sed -n 1,5p)"
+    [[ -z "$odd" ]] || die "$UNSIGNED_TAR unpacked to something that is not a plain file or folder: $odd"
+    chmod -R u=rwX,go=rX "$app"
+
+    require_held "$app" "./Contents"
+    require_held "$c" "./Helpers ./Info.plist ./MacOS ./PkgInfo ./Resources"
+    require_held "$c/MacOS" "./shellcue ./shellcue-desktop ./shellcue-term"
+    require_held "$c/Helpers" "./ShellCueInputMethod.app"
+    require_held "$c/Helpers/ShellCueInputMethod.app" "./Contents"
+    require_held "$ime_c" "./Info.plist ./MacOS ./Resources"
+    require_held "$ime_c/MacOS" "./$IME_PROGRAM"
+    for pair in $APP_PROGRAMS; do require_arm64 "$c/MacOS/${pair##*:}"; done
+    require_arm64 "$ime_c/MacOS/$IME_PROGRAM"
+    write_app_plist "$OUT/Info.plist" "$version"
+    cmp -- "$OUT/Info.plist" "$c/Info.plist" || die "the packed Info.plist is not the one this commit writes for version $version"
+    rm -f -- "$OUT/Info.plist"
+    check_ime_plist "$ime_c/Info.plist" "$version"
+}
+
+step_sign_packed() {
+    require_no_args "$@"
+    check_command_line_tools
+    enter_src
+    require_clean_tree
+    local version app="$OUT/ShellCue.app" sha1
+    version="$(workspace_version)"
+    sha1="$(require_sign_identity)"
+    printf -- '--> version %s, bundle id %s, signing certificate SHA-1 %s\n' "$version" "$APP_BUNDLE_ID" "$sha1"
+    printf '    %s sha256: %s\n' "$UNSIGNED_TAR" "$(sha256_of "$UNSIGNED_TAR")"
+    clear_out
+    unpack_unsigned_app "$app" "$version"
+    printf -- '--> unpacked and checked %s; signing it\n' "$app"
+    sign_app "$app" "$sha1"
+    image_signed_app "$app" "$sha1"
 }
 
 step_info() {
@@ -1237,6 +1407,9 @@ main() {
         build) step_build "$@" ;;
         sign-setup) step_sign_setup "$@" ;;
         bundle) step_bundle "$@" ;;
+        assemble) step_assemble "$@" ;;
+        sign-import) step_sign_import "$@" ;;
+        sign-packed) step_sign_packed "$@" ;;
         info) step_info "$@" ;;
         *) die "step '$step' is listed in STEPS but has no handler" ;;
     esac
