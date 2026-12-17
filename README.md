@@ -4,7 +4,7 @@ Terminal autocomplete: a sprig cut free.
 
 ShellCue adds IDE-style completions to your terminal for hundreds of command-line tools such as `git`, `npm` and `docker`. It runs locally: no account, no telemetry, no AI.
 
-It supports zsh on macOS. Linux support is experimental: see "Linux status" below.
+It works in zsh only, not in bash or other shells. It supports macOS; Linux support is experimental: see "Linux status" below.
 
 ## ⚡️ Installation
 
@@ -14,6 +14,7 @@ No release has been published yet. When one is, its one-line install command wil
 
 Linux support is experimental. It is offered as it is, in the hope that it is useful, with no promise that it will work on your computer or keep working. ShellCue has only been tried inside two virtual machines, Ubuntu 24.04 (GNOME 46) and Ubuntu 26.04 (GNOME 50), both on arm64, and never on a physical computer. What follows is a report of what was seen there, not a guarantee.
 
+- **Shell.** ShellCue needs zsh, as on macOS. It does not work in bash or in any other shell. Ubuntu starts bash in new terminals unless you change that, and stock Ubuntu does not include zsh. ShellCue does not install zsh or change your login shell; to do it yourself, run `sudo apt install zsh`, then `chsh -s /usr/bin/zsh`, then log out and log in again, then run `shellcue setup`. `shellcue setup` and `shellcue doctor` say when zsh is missing or is not your login shell.
 - **Terminals.** ShellCue shows completions only in terminals it knows. Tried: GNOME Terminal on Ubuntu 24.04; Ptyxis (the default terminal) and GNOME Terminal on Ubuntu 26.04. No other Linux terminal has been tried.
 - **Xorg sessions** have been tried on Ubuntu 24.04 and do not need the GNOME Shell extension described next. Ubuntu 26.04 has no Xorg session.
 - **Wayland sessions** have been tried only under GNOME. There ShellCue learns where the terminal window is from its own GNOME Shell extension, which declares GNOME 45, 46, 47 and 50; only 46 and 50 have been tried. The extension comes with the package and stays switched off until you say yes in `shellcue setup` or run `shellcue integrations install gnome-shell-extension`. After the package is installed, one log-out and log-in is needed before the extension can load. To switch the extension off again, run `shellcue integrations uninstall gnome-shell-extension`. No other Wayland desktop is handled.
@@ -67,11 +68,10 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 rustup default stable
 ```
 
-For pre-commit hooks, the following commands are required:
+To format Rust files with `cargo +nightly fmt`, as below, install the nightly toolchain:
 
 ```shell
 rustup toolchain install nightly
-cargo install typos-cli
 ```
 
 For MacOS development make sure the right targets are installed:
@@ -108,9 +108,9 @@ mise trust
 mise install
 ```
 
-### 4. Setup precommit hooks
+### 4. Install the JavaScript dependencies
 
-Run `pnpm` in root directory to add pre-commit hooks:
+Run `pnpm` in the root directory:
 
 ```shell
 pnpm install --ignore-scripts

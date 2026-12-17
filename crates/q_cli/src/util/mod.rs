@@ -2,6 +2,8 @@
 pub mod accessibility;
 mod cli_context;
 pub mod desktop;
+#[cfg(any(target_os = "linux", test))]
+pub mod zsh_state;
 
 use std::env;
 use std::ffi::OsStr;

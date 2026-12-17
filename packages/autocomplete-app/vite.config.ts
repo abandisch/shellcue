@@ -5,7 +5,6 @@ import {
   type HtmlTagDescriptor,
 } from "vite";
 import react from "@vitejs/plugin-react";
-// import legacy from "@vitejs/plugin-legacy";
 
 const csp: Record<string, string> = {
   "default-src": "'self'",
@@ -49,17 +48,7 @@ export default defineConfig(({ mode, command }) => {
   process.env = { ...process.env, ...loadEnv(mode, process.cwd(), "") };
 
   return {
-    plugins: [
-      react(),
-      htmlCspPlugin,
-      // legacy({
-      //   targets: [
-      //     "safari >= 11",
-      //     "last 3 Chrome version",
-      //     "last 3 Firefox version",
-      //   ],
-      // }),
-    ],
+    plugins: [react(), htmlCspPlugin],
     css: {
       modules: {
         localsConvention: "camelCaseOnly",

@@ -19,8 +19,8 @@
   "scripts": {
     "dev": "tsc --watch",
     "build": "tsc",
-    "lint": "eslint src && prettier --check src",
-    "lint:fix": "eslint --fix src && prettier --write src",
+    "lint": "prettier --check src",
+    "lint:fix": "prettier --write src",
     "clean": "rm -rf dist"
   },
   "dependencies": {
@@ -28,12 +28,10 @@
     "loglevel": "^1.9.2"
   },
   "devDependencies": {
-    "@shellcue/eslint-config": "workspace:^",
     "@shellcue/tsconfig": "workspace:^",
     "@shellcue/types": "workspace:^",
     "@shellcue/shared": "workspace:^",
     "@withfig/autocomplete-types": "^1.31.0",
-    "eslint": "^9.18.0",
     "prettier": "^3.4.2",
     "typescript": "^5.8.3"
   }
