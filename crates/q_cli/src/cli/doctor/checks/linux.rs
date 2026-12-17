@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 
@@ -47,6 +48,12 @@ use crate::cli::doctor::{
     doctor_fix,
     doctor_warning,
 };
+use crate::util::zsh_state::{
+    self,
+    ShellCheck,
+    ZshState,
+    shell_check,
+};
 
 #[derive(Debug)]
 pub struct LinuxContext {
@@ -71,6 +78,40 @@ pub async fn get_linux_context() -> eyre::Result<LinuxContext> {
     let ctx = Context::new();
     let shell_extensions = Arc::new(ShellExtensions::new(Arc::downgrade(&ctx)));
     Ok(LinuxContext::new(ctx, shell_extensions))
+}
+
+pub struct ZshContext {
+    zsh: ZshState,
+    current_shell: Option<PathBuf>,
+}
+
+pub async fn get_zsh_context() -> eyre::Result<ZshContext> {
+    Ok(ZshContext {
+        zsh: zsh_state::current(),
+        current_shell: fig_util::get_parent_process_exe(),
+    })
+}
+
+pub struct ZshCheck;
+
+#[async_trait]
+impl DoctorCheck<ZshContext> for ZshCheck {
+    fn name(&self) -> Cow<'static, str> {
+        "Compatible shell".into()
+    }
+
+    async fn check(&self, context: &ZshContext) -> Result<(), DoctorError> {
+        match shell_check(&context.zsh, context.current_shell.as_deref()) {
+            ShellCheck::Fine => Ok(()),
+            ShellCheck::Warning(warning) => Err(DoctorError::Warning(warning.into())),
+            ShellCheck::Error { reason, info } => Err(DoctorError::Error {
+                reason: reason.into(),
+                info: info.into_iter().map(Cow::from).collect(),
+                fix: None,
+                error: None,
+            }),
+        }
+    }
 }
 
 pub struct DisplayServerCheck;

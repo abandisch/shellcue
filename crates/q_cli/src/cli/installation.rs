@@ -28,6 +28,11 @@ use tracing::warn;
 #[cfg(any(target_os = "macos", test))]
 use crate::util::accessibility::AccessibilityOutcome;
 use crate::util::choose;
+#[cfg(any(target_os = "linux", test))]
+use crate::util::zsh_state::{
+    ZSH_RELOGIN,
+    ZshState,
+};
 
 /// Stands in for the Linux-only `fig_integrations::gnome_extension::SWITCH_ON_COMMAND`.
 #[cfg(all(test, not(target_os = "linux")))]
@@ -176,13 +181,16 @@ pub async fn install_cli(
     }
 
     #[cfg(target_os = "linux")]
-    let linux_next_steps = if is_guided_setup(install_components, no_confirm, global) && person_at_terminal() {
-        let mut next_steps = LinuxNextSteps::default();
-        gnome_extension_step(&mut next_steps).await?;
-        start_at_login_step(&mut next_steps).await?;
+    let linux_next_steps = {
+        let mut next_steps = LinuxNextSteps {
+            zsh: crate::util::zsh_state::current(),
+            ..LinuxNextSteps::default()
+        };
+        if is_guided_setup(install_components, no_confirm, global) && person_at_terminal() {
+            gnome_extension_step(&mut next_steps).await?;
+            start_at_login_step(&mut next_steps).await?;
+        }
         next_steps
-    } else {
-        LinuxNextSteps::default()
     };
 
     // Must stay last: its wait leaves a Ctrl-C handler installed for the rest of the process.
@@ -485,14 +493,16 @@ fn closing_text(accessibility: AccessibilityStep) -> String {
 
 /// What the Linux closing text of `setup` depends on.
 #[cfg(any(target_os = "linux", test))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct LinuxNextSteps {
+    /// For the GNOME Shell extension.
     relogin_needed: bool,
     starts_at_login: bool,
     /// The person answered No to switching the extension on.
     extension_declined: bool,
     /// The extension cannot be switched on as things stand; doctor says why.
     extension_not_ready: bool,
+    zsh: ZshState,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -502,11 +512,20 @@ fn linux_closing_text(next_steps: LinuxNextSteps) -> String {
         starts_at_login,
         extension_declined,
         extension_not_ready,
+        zsh,
     } = next_steps;
-    let mut steps = Vec::new();
-    if relogin_needed {
-        steps.push("Log out and log in again so GNOME Shell loads the extension.".to_owned());
+    let mut steps = zsh.commands();
+    match (relogin_needed, zsh.relogin_needed()) {
+        (true, true) => steps.push(
+            "Log out and log in again so GNOME Shell loads the extension\n     \
+             and new terminals start zsh."
+                .to_owned(),
+        ),
+        (true, false) => steps.push("Log out and log in again so GNOME Shell loads the extension.".to_owned()),
+        (false, true) => steps.push(ZSH_RELOGIN.to_owned()),
+        (false, false) => {},
     }
+    let relogin_needed = relogin_needed || zsh.relogin_needed();
     steps.push(match (relogin_needed, starts_at_login) {
         (true, true) => format!("The {PRODUCT_NAME} app starts by itself when you log in."),
         (false, true) => format!(
@@ -518,7 +537,7 @@ fn linux_closing_text(next_steps: LinuxNextSteps) -> String {
     });
     steps.push("Open a new terminal window so the shell integration loads.".to_owned());
     steps.push(format!("Run `{CLI_BINARY_NAME} doctor` if completions do not appear."));
-    let status = if extension_not_ready {
+    let extension_status = if extension_not_ready {
         Some(format!(
             "Completions will not appear on Wayland until the GNOME Shell extension works.\n\
              Run `{CLI_BINARY_NAME} doctor` for the reason."
@@ -530,6 +549,13 @@ fn linux_closing_text(next_steps: LinuxNextSteps) -> String {
         ))
     } else {
         None
+    };
+    let zsh_status = zsh
+        .problem()
+        .map(|problem| format!("{PRODUCT_NAME} shows completions in zsh only.\n{problem}"));
+    let status = match (zsh_status, extension_status) {
+        (Some(zsh_status), Some(extension_status)) => Some(format!("{zsh_status}\n\n{extension_status}")),
+        (zsh_status, extension_status) => zsh_status.or(extension_status),
     };
     next_steps_text(status, steps)
 }
@@ -716,20 +742,153 @@ mod tests {
         );
     }
 
+    fn zsh_state(zsh_missing: bool, login_shell: Option<&str>) -> ZshState {
+        ZshState {
+            zsh_missing,
+            login_shell: login_shell.map(std::path::PathBuf::from),
+        }
+    }
+
+    #[test]
+    fn linux_closing_text_zsh_login_shell_is_plain() {
+        for login_shell in [Some("/usr/bin/zsh"), Some("/bin/zsh"), None] {
+            assert_eq!(
+                linux_closing_text(LinuxNextSteps {
+                    zsh: zsh_state(false, login_shell),
+                    ..LinuxNextSteps::default()
+                }),
+                linux_closing_text(LinuxNextSteps::default()),
+                "{login_shell:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn linux_closing_text_zsh_missing() {
+        for login_shell in [None, Some("/usr/bin/zsh")] {
+            assert_eq!(
+                linux_closing_text(LinuxNextSteps {
+                    zsh: zsh_state(true, login_shell),
+                    ..LinuxNextSteps::default()
+                }),
+                "\nShellCue shows completions in zsh only.\n\
+                 zsh is not installed.\n\n\
+                 Next steps:\n  \
+                 1. Install zsh: `sudo apt install zsh`\n  \
+                 2. Run `shellcue launch` to start the ShellCue app.\n  \
+                 3. Open a new terminal window so the shell integration loads.\n  \
+                 4. Run `shellcue doctor` if completions do not appear.",
+                "{login_shell:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn linux_closing_text_zsh_missing_and_login_shell_bash() {
+        assert_eq!(
+            linux_closing_text(LinuxNextSteps {
+                zsh: zsh_state(true, Some("/usr/bin/bash")),
+                ..LinuxNextSteps::default()
+            }),
+            "\nShellCue shows completions in zsh only.\n\
+             zsh is not installed, and your login shell is bash.\n\n\
+             Next steps:\n  \
+             1. Install zsh: `sudo apt install zsh`\n  \
+             2. Make zsh your login shell: `chsh -s /usr/bin/zsh`\n  \
+             3. Log out and log in again so new terminals start zsh.\n  \
+             4. After logging in, run `shellcue launch` to start the ShellCue app.\n  \
+             5. Open a new terminal window so the shell integration loads.\n  \
+             6. Run `shellcue doctor` if completions do not appear."
+        );
+    }
+
+    #[test]
+    fn linux_closing_text_login_shell_bash_with_extension_relogin_and_starts_at_login() {
+        assert_eq!(
+            linux_closing_text(LinuxNextSteps {
+                relogin_needed: true,
+                starts_at_login: true,
+                zsh: zsh_state(false, Some("/bin/bash")),
+                ..LinuxNextSteps::default()
+            }),
+            "\nShellCue shows completions in zsh only.\n\
+             Your login shell is bash, so new terminals start bash.\n\n\
+             Next steps:\n  \
+             1. Make zsh your login shell: `chsh -s /usr/bin/zsh`\n  \
+             2. Log out and log in again so GNOME Shell loads the extension\n     \
+             and new terminals start zsh.\n  \
+             3. The ShellCue app starts by itself when you log in.\n  \
+             4. Open a new terminal window so the shell integration loads.\n  \
+             5. Run `shellcue doctor` if completions do not appear."
+        );
+    }
+
+    #[test]
+    fn linux_closing_text_zsh_missing_and_extension_declined() {
+        assert_eq!(
+            linux_closing_text(LinuxNextSteps {
+                extension_declined: true,
+                zsh: zsh_state(true, Some("/usr/bin/bash")),
+                ..LinuxNextSteps::default()
+            }),
+            "\nShellCue shows completions in zsh only.\n\
+             zsh is not installed, and your login shell is bash.\n\n\
+             Completions will not appear on Wayland until the GNOME Shell extension is on.\n\
+             To switch it on: `shellcue integrations install gnome-shell-extension`.\n\n\
+             Next steps:\n  \
+             1. Install zsh: `sudo apt install zsh`\n  \
+             2. Make zsh your login shell: `chsh -s /usr/bin/zsh`\n  \
+             3. Log out and log in again so new terminals start zsh.\n  \
+             4. After logging in, run `shellcue launch` to start the ShellCue app.\n  \
+             5. Open a new terminal window so the shell integration loads.\n  \
+             6. Run `shellcue doctor` if completions do not appear."
+        );
+    }
+
+    #[test]
+    fn linux_closing_text_login_shell_fish_and_extension_not_ready() {
+        assert_eq!(
+            linux_closing_text(LinuxNextSteps {
+                extension_not_ready: true,
+                zsh: zsh_state(false, Some("/usr/bin/fish")),
+                ..LinuxNextSteps::default()
+            }),
+            "\nShellCue shows completions in zsh only.\n\
+             Your login shell is fish, so new terminals start fish.\n\n\
+             Completions will not appear on Wayland until the GNOME Shell extension works.\n\
+             Run `shellcue doctor` for the reason.\n\n\
+             Next steps:\n  \
+             1. Make zsh your login shell: `chsh -s /usr/bin/zsh`\n  \
+             2. Log out and log in again so new terminals start zsh.\n  \
+             3. After logging in, run `shellcue launch` to start the ShellCue app.\n  \
+             4. Open a new terminal window so the shell integration loads.\n  \
+             5. Run `shellcue doctor` if completions do not appear."
+        );
+    }
+
     #[test]
     fn linux_closing_text_lines_fit() {
         for relogin_needed in [false, true] {
             for starts_at_login in [false, true] {
                 for extension_declined in [false, true] {
                     for extension_not_ready in [false, true] {
-                        let text = linux_closing_text(LinuxNextSteps {
-                            relogin_needed,
-                            starts_at_login,
-                            extension_declined,
-                            extension_not_ready,
-                        });
-                        for line in text.lines() {
-                            assert!(line.chars().count() < 80, "{line}");
+                        for (zsh_missing, login_shell) in [
+                            (false, None),
+                            (true, None),
+                            (true, Some("/usr/bin/bash")),
+                            (false, Some("/usr/bin/bash")),
+                            (false, Some("/usr/bin/fish")),
+                        ] {
+                            let text = linux_closing_text(LinuxNextSteps {
+                                relogin_needed,
+                                starts_at_login,
+                                extension_declined,
+                                extension_not_ready,
+                                zsh: zsh_state(zsh_missing, login_shell),
+                            });
+                            for line in text.lines() {
+                                assert!(line.chars().count() < 80, "{line}");
+                            }
                         }
                     }
                 }

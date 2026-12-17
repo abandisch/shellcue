@@ -1,7 +1,6 @@
 import * as semver from "semver";
 import { withTimeout } from "@shellcue/shared/utils";
 import { executeCommand } from "@shellcue/api-bindings-wrappers";
-import z from "zod";
 import { MOST_USED_SPECS } from "./constants.js";
 
 export type SpecFileImport =
@@ -86,15 +85,33 @@ export function clearSpecIndex() {
   publicSpecsRequest = undefined;
 }
 
-const INDEX_ZOD = z.object({
-  completions: z.array(z.string()),
-  diffVersionedCompletions: z.array(z.string()),
-});
+const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
+
+function parseSpecIndex(data: unknown): {
+  completions: string[];
+  diffVersionedCompletions: string[];
+} {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    throw new Error("Spec index is not an object");
+  }
+  const index = data as Record<string, unknown>;
+  if (
+    !isStringArray(index.completions) ||
+    !isStringArray(index.diffVersionedCompletions)
+  ) {
+    throw new Error("Spec index lists must contain only strings");
+  }
+  return {
+    completions: index.completions,
+    diffVersionedCompletions: index.diffVersionedCompletions,
+  };
+}
 
 const createPublicSpecsRequest = async () => {
   if (publicSpecsRequest === undefined) {
     publicSpecsRequest = jsonFromBundledSpecs("index")
-      .then(INDEX_ZOD.parse)
+      .then(parseSpecIndex)
       .then((index) => ({
         completions: new Set(index.completions),
         diffVersionedSpecs: new Set(index.diffVersionedCompletions),

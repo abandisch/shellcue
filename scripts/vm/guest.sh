@@ -31,7 +31,16 @@ NODE_VERSION="26.13.0"
 PNPM_VERSION="12.17.0"
 PROTOC_VERSION="36.2"
 RUSTUP_VERSION="1.29.3"
-RUST_TOOLCHAIN="1.87.0"
+RUST_TOOLCHAIN="1.88.0"
+
+# Cargo.lock versions vetted by the owner: "crate from to". The lock step applies each one whose "from" is still locked.
+CARGO_MOVES=(
+    "bytes 1.10.1 1.11.1"
+    "cookie 0.18.1 0.18.3"
+    "rand 0.8.5 0.8.8"
+    "rand 0.9.2 0.9.5"
+    "time 0.3.41 0.3.55"
+)
 
 NODE_SHASUMS_URL="https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt.asc"
 NODE_KEYRING_URL="https://github.com/nodejs/release-keys/raw/HEAD/gpg/pubring.kbx"
@@ -55,7 +64,7 @@ Runs inside the ShellCue build VM. Steps:
                            Where sudo needs a password it installs nothing itself: if packages are missing it writes
                            ~/shellcue-apt.sh and stops, for you to run   sudo bash ~/shellcue-apt.sh   in the VM's own Terminal
   clone <branch> <sha>     clone/fetch the public repo into ~/shellcue and check out <sha> detached
-  lock                     refresh Cargo.lock (cargo update --workspace) and pnpm-lock.yaml (lockfile-only); print what changed
+  lock                     refresh Cargo.lock (cargo update --workspace, then CARGO_MOVES) and pnpm-lock.yaml (lockfile-only); print what changed
   fetch                    cargo fetch --locked and pnpm install --frozen-lockfile --ignore-scripts
   web                      pnpm run build, then a release build of the GNOME Shell extension, then pnpm run test:ci
   specs                    fetch the specs repo at the commit in packages/spec-compiler/SPECS_COMMIT and compile it
@@ -639,6 +648,23 @@ version_diff() {
     done <<< "$changed"
 }
 
+cargo_locked() {
+    awk -v n="name = \"$1\"" -v v="version = \"$2\"" '$0 == n { f = 1; next } f { if ($0 == v) ok = 1; f = 0 } END { exit !ok }' Cargo.lock
+}
+
+apply_cargo_moves() {
+    local move name from to
+    for move in "${CARGO_MOVES[@]}"; do
+        read -r name from to <<< "$move"
+        if cargo_locked "$name" "$from"; then
+            cargo update "$name@$from" --precise "$to"
+            cargo_locked "$name" "$to" || die "Cargo.lock does not hold $name $to after the update"
+        else
+            printf '    %s %s is not in Cargo.lock; nothing to move\n' "$name" "$from"
+        fi
+    done
+}
+
 lock_cargo() {
     local work="$1"
     git show HEAD:Cargo.lock > "$work/Cargo.lock.head"
@@ -646,6 +672,7 @@ lock_cargo() {
         "$(grep -c '^\[\[package\]\]' "$work/Cargo.lock.head" || true)" \
         "$(grep -c '^\[\[package\]\]' Cargo.lock || true)"
     cargo update --workspace
+    apply_cargo_moves
     printf '    Cargo.lock [[package]] count after: %s\n' "$(grep -c '^\[\[package\]\]' Cargo.lock || true)"
     printf '    Cargo.lock name version|source|checksum changes vs committed version:\n'
     cargo_pairs "$work/Cargo.lock.head" > "$work/cargo.before"

@@ -1639,6 +1639,17 @@ pub async fn doctor_cli(all: bool, strict: bool) -> Result<ExitCode> {
     all_dotfile_checks.extend(shell_integrations.iter().map(|p| p as &dyn DoctorCheck<_>));
 
     let status: Result<()> = async {
+        // Before every other check: without zsh their findings mislead.
+        #[cfg(target_os = "linux")]
+        run_checks_with_context(
+            "Let's check your shell...",
+            vec![&checks::linux::ZshCheck],
+            checks::linux::get_zsh_context,
+            config,
+            &mut spinner,
+        )
+        .await?;
+
         run_checks_with_context(
             "Let's check your dotfiles...",
             all_dotfile_checks,

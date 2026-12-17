@@ -71,7 +71,7 @@ fi
 
 url="https://github.com/abandisch/shellcue/releases/download/$tag"
 {
-    printf 'ShellCue %s: IDE-style completions in your terminal (zsh on macOS), running locally with no account, no telemetry and no AI.\n\n' "$version"
+    printf 'ShellCue %s: IDE-style completions in your terminal, in zsh only (on macOS and on Linux), running locally with no account, no telemetry and no AI.\n\n' "$version"
     printf '## Install\n\n'
     printf 'macOS on Apple Silicon, in Terminal:\n\n'
     printf '```\ncurl -fsSLO %s/install-shellcue.sh && echo "%s  install-shellcue.sh" | shasum -a 256 -c && sh install-shellcue.sh\n```\n\n' "$url" "$sum_script"
@@ -89,7 +89,7 @@ url="https://github.com/abandisch/shellcue/releases/download/$tag"
         printf "The app is signed with the project's own self-signed certificate. It is not notarised by Apple.\n\n"
     fi
     printf '## Linux\n\n'
-    printf 'Linux support is experimental. The arm64 package has been used on a desktop only in two virtual machines. The amd64 package was built and unit-tested on GitHub, but has never been run on a desktop. See "Linux status" in the README.\n'
+    printf 'Linux support is experimental. ShellCue needs zsh on Linux as on macOS, and Ubuntu starts bash unless you change that: install zsh, make it your login shell, log out and log in, then run `shellcue setup`. The arm64 package has been used on a desktop only in two virtual machines. The amd64 package was built and unit-tested on GitHub, but has never been run on a desktop. See "Linux status" in the README.\n'
 } > "$dir/notes.md"
 
 printf 'prepared %s and %s\n' "$script" "$dir/notes.md"

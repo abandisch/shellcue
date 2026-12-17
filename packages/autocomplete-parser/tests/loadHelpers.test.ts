@@ -116,6 +116,64 @@ describe("bundled spec index", () => {
       expect(String(url).startsWith("spec://localhost/")).toBe(true);
     }
   });
+
+  const stubIndex = (value: unknown) => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue({ json: () => Promise.resolve(value) });
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  };
+
+  // Every shape but null would match a probed name if it were not rejected.
+  const malformed: [string, unknown][] = [
+    ["null", null],
+    ["an array", Object.assign(["git"], index)],
+    ["an index without completions", { diffVersionedCompletions: ["aws"] }],
+    [
+      "an index without diffVersionedCompletions",
+      { completions: ["git", "aws"] },
+    ],
+    [
+      "a string for completions",
+      { completions: "git", diffVersionedCompletions: [] },
+    ],
+    [
+      "a string for diffVersionedCompletions",
+      { completions: [], diffVersionedCompletions: "aws" },
+    ],
+    [
+      "a number among completions",
+      { completions: ["git", 1], diffVersionedCompletions: [] },
+    ],
+    [
+      "a number among diffVersionedCompletions",
+      { completions: ["git", "aws"], diffVersionedCompletions: ["aws", 1] },
+    ],
+  ];
+
+  it.each(malformed)("treats %s as an empty index", async (_label, value) => {
+    const fetchMock = stubIndex(value);
+    for (const name of ["git", "g", "aws", "a"]) {
+      expect(await publicSpecExists(name)).toBe(false);
+      expect(await isDiffVersionedSpec(name)).toBe(false);
+    }
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("accepts an index with extra keys", async () => {
+    stubIndex({ ...index, version: 2 });
+    expect(await publicSpecExists("git")).toBe(true);
+    expect(await isDiffVersionedSpec("aws")).toBe(true);
+  });
+
+  it("loads a good index after a malformed one", async () => {
+    stubIndex({ completions: "git", diffVersionedCompletions: [] });
+    expect(await publicSpecExists("g")).toBe(false);
+    stubIndex(index);
+    expect(await publicSpecExists("git")).toBe(true);
+    expect(await isDiffVersionedSpec("aws")).toBe(true);
+  });
 });
 
 describe("MOST_USED_SPECS", () => {

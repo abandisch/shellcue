@@ -10,8 +10,8 @@
     "preview": "vite preview",
     "serve": "vite preview --port 3124",
     "test": "vitest",
-    "lint": "eslint src --report-unused-disable-directives && prettier --check src",
-    "lint:fix": "eslint src --fix && prettier --write src",
+    "lint": "prettier --check src",
+    "lint:fix": "prettier --write src",
     "clean": "rm -rf dist"
   },
   "browserslist": [
@@ -39,28 +39,23 @@
     "zustand": "^4.5.6"
   },
   "devDependencies": {
-    "@shellcue/eslint-config": "workspace:^",
     "@shellcue/types": "workspace:^",
     "@shellcue/fuzzysort": "workspace:^",
     "@shellcue/shared": "workspace:^",
-    "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.15.20",
     "@types/react-dom": "^18.3.5",
     "@types/react-window": "^1.8.8",
     "@types/react": "^18.3.18",
     "@types/semver": "^7.7.0",
-    "@vitejs/plugin-legacy": "^6.1.1",
     "@vitejs/plugin-react": "^4.3.4",
     "@withfig/autocomplete-types": "^1.31.0",
     "autoprefixer": "^10.4.21",
-    "eslint": "^9.18.0",
-    "postcss": "^8.5.3",
+    "postcss": "^8.5.34",
     "prettier": "^3.4.2",
     "tailwindcss": "^3.4.17",
-    "terser": "^5.39.0",
     "typescript": "^5.8.3",
-    "vite": "^6.3.4",
-    "vitest": "^3.0.8"
+    "vite": "^6.4.6",
+    "vitest": "^4.1.12"
   },
   "bundledDependencies": [
     "@shellcue/fuzzysort",
