@@ -6,14 +6,12 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  # Only pull requests share a group; a queued run on main would otherwise be dropped by the next one.
+  # A new push to a pull request cancels its older run; every manual run has a group of its own.
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -25,7 +23,7 @@ jobs:
   linux:
     name: Linux (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -56,6 +54,8 @@ jobs:
         run: bash "$HOME/shellcue/scripts/ci/step.sh" linux build
       - name: bundle
         run: bash "$HOME/shellcue/scripts/ci/step.sh" linux bundle
+      - name: try-install
+        run: bash "$HOME/shellcue/scripts/ci/try-install.sh" "$HOME/shellcue/build/linux/shellcue_"*.deb
       - name: Summary
         if: always()
         run: bash "$HOME/shellcue/scripts/ci/summary.sh" "Linux $RUNNER_ARCH"
@@ -63,7 +63,7 @@ jobs:
   macos:
     name: macOS (arm64)
     runs-on: macos-26
-    timeout-minutes: 180
+    timeout-minutes: 60
     steps:
       # Stands in for the guest script's clone step, which needs a branch name.
       - name: Check out the commit
@@ -93,6 +93,11 @@ jobs:
         run: bash "$HOME/shellcue/scripts/ci/step.sh" macos sign-setup
       - name: bundle
         run: bash "$HOME/shellcue/scripts/ci/step.sh" macos bundle
+      - name: assemble
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos assemble
+      # Signs with a throwaway identity from the real key script, then installs through the release install script.
+      - name: release-path
+        run: bash "$HOME/shellcue/scripts/ci/release-path.sh"
       - name: Summary
         if: always()
         run: bash "$HOME/shellcue/scripts/ci/summary.sh" "macOS $RUNNER_ARCH"

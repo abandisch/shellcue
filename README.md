@@ -8,7 +8,7 @@ It supports zsh on macOS. Linux support is experimental: see "Linux status" belo
 
 ## ⚡️ Installation
 
-ShellCue is built from source; build instructions will follow.
+No release has been published yet. When one is, its one-line install command will stand here and on the [releases page](https://github.com/abandisch/shellcue/releases). ShellCue for macOS needs a Mac with Apple Silicon.
 
 ## 🐧 Linux status
 
@@ -165,6 +165,9 @@ Other folder to be aware of
   macOS app bundle is assembled in the macOS build VM, driven by
   `scripts/vm/mac-host.sh`, and the Linux package in the Ubuntu desktop VM,
   driven by `scripts/vm/linux-host.sh`
+- [`scripts/release/`](scripts/release/) - Release tooling: the signing key
+  script, the install script template and the release notes, used by
+  `.github/workflows/release.yml`
 - [`crates/`](crates/) - Contains all internal rust crates
 - [`packages/`](packages/) - Contains all internal npm packages
 - [`proto/`](proto/) -

@@ -18,7 +18,7 @@ verdict_of() {
     printf '### %s\n\n' "$title"
     printf 'Commit `%s`\n\n' "$(git -C "$HOME/shellcue" rev-parse HEAD)"
     printf '```\n'
-    for step in tools fetch web specs rust-check rust-test build sign-setup bundle; do
+    for step in tools fetch web specs rust-check rust-test build sign-setup bundle assemble sign-import sign-packed; do
         [[ -f "$logs/$step.log" ]] || continue
         verdict="$(verdict_of "$logs/$step.log")"
         printf '%-11s %s\n' "$step" "${verdict:-no verdict line (the step did not finish)}"

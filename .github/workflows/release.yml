@@ -1,0 +1,264 @@
+name: Release
+
+# A pushed version tag builds the release files and leaves a draft release; the owner checks it and publishes it by hand.
+# Trust boundary: the build jobs run third-party code (toolchains and packages) and hold no secret; the sign job holds
+# the release key, runs none of that code, and takes the build jobs' files only after checking their SHA-256.
+# Pass values into run scripts through env, never by interpolating them into the script.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # A tag push may name a tag object; the checkout is its commit.
+      - name: Check out the commit
+        run: |
+          git init --quiet "$HOME/shellcue"
+          cd "$HOME/shellcue"
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --quiet --depth 1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          if [[ "$(git rev-parse HEAD)" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ]]; then
+            printf 'The checked-out commit is not the one the tag names (%s). Run the workflow again; if it fails the same way, have the log reviewed.\n' "$GITHUB_SHA" >&2
+            exit 1
+          fi
+      - name: The commit is on main
+        run: |
+          cd "$HOME/shellcue"
+          git fetch --quiet --filter=tree:0 origin "+refs/heads/main:refs/remotes/origin/main"
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            printf 'The tag %s names a commit that is not on main. Releases are made only from main: delete the tag (locally and on GitHub) and tag a commit on main.\n' "$GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+      - name: The release certificate is committed
+        run: |
+          cert="$HOME/shellcue/scripts/release/certificate.pem"
+          if [[ ! -f "$cert" || -L "$cert" ]]; then
+            printf 'scripts/release/certificate.pem is missing or is not a plain file. Make the release identity with scripts/release/make-signing-key.sh, commit its certificate.pem there through a pull request, then delete this tag and tag again.\n' >&2
+            exit 1
+          fi
+      - name: The tag names the version in Cargo.toml
+        id: version
+        run: |
+          version="$(bash "$HOME/shellcue/scripts/release/version-of-tag.sh" "$GITHUB_REF_NAME")"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Linux (${{ matrix.runner }})
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    outputs:
+      deb_arm64: ${{ steps.deb.outputs.deb_arm64 }}
+      deb_amd64: ${{ steps.deb.outputs.deb_amd64 }}
+    steps:
+      - name: Check out the commit
+        run: |
+          git init --quiet "$HOME/shellcue"
+          cd "$HOME/shellcue"
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --quiet --depth 1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+      - name: tools
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux tools
+      - name: fetch
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux fetch
+      - name: web
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux web
+      - name: specs
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux specs
+      - name: rust-test
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux rust-test
+      - name: build
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux build
+      - name: bundle
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux bundle
+      - name: Summary
+        if: always()
+        run: bash "$HOME/shellcue/scripts/ci/summary.sh" "Linux $RUNNER_ARCH"
+      - name: Hash the package
+        id: deb
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'the check job gave no x.y.z version: %s\n' "$VERSION" >&2; exit 1; }
+          arch="$(dpkg --print-architecture)"
+          [[ "$arch" == arm64 || "$arch" == amd64 ]] || { printf 'unexpected Debian architecture on this runner: %s\n' "$arch" >&2; exit 1; }
+          name="shellcue_${VERSION}_$arch.deb"
+          mkdir -- "$RUNNER_TEMP/upload"
+          cp -- "$HOME/shellcue/build/linux/$name" "$RUNNER_TEMP/upload/$name"
+          sum="$(sha256sum -- "$RUNNER_TEMP/upload/$name")"
+          printf 'deb_%s=%s\n' "$arch" "${sum%% *}" >> "$GITHUB_OUTPUT"
+          printf 'arch=%s\n' "$arch" >> "$GITHUB_OUTPUT"
+      - name: Upload the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ steps.deb.outputs.arch }}
+          path: ${{ runner.temp }}/upload/
+          retention-days: 1
+          if-no-files-found: error
+
+  macos:
+    name: macOS (arm64)
+    needs: check
+    runs-on: macos-26
+    timeout-minutes: 60
+    outputs:
+      tar: ${{ steps.tar.outputs.tar }}
+    steps:
+      - name: Check out the commit
+        run: |
+          git init --quiet "$HOME/shellcue"
+          cd "$HOME/shellcue"
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --quiet --depth 1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+      - name: tools
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos tools
+      - name: fetch
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos fetch
+      - name: web
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos web
+      - name: specs
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos specs
+      - name: rust-test
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos rust-test
+      - name: build
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos build
+      - name: assemble
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos assemble
+      - name: Summary
+        if: always()
+        run: bash "$HOME/shellcue/scripts/ci/summary.sh" "macOS $RUNNER_ARCH"
+      - name: Hash the unsigned app
+        id: tar
+        run: |
+          mkdir -- "$RUNNER_TEMP/upload"
+          cp -- "$HOME/shellcue/build/unsigned/ShellCue-unsigned.tar" "$RUNNER_TEMP/upload/ShellCue-unsigned.tar"
+          sum="$(shasum -a 256 -- "$RUNNER_TEMP/upload/ShellCue-unsigned.tar")"
+          printf 'tar=%s\n' "${sum%% *}" >> "$GITHUB_OUTPUT"
+      - name: Upload the unsigned app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-unsigned
+          path: ${{ runner.temp }}/upload/ShellCue-unsigned.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  # Holds the release key: no actions, and nothing from the build jobs runs here.
+  sign:
+    name: Sign and draft the release
+    needs: [check, linux, macos]
+    runs-on: macos-26
+    environment: release
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Check out the commit
+        run: |
+          git init --quiet "$HOME/shellcue"
+          cd "$HOME/shellcue"
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --quiet --depth 1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+      - name: Download the build jobs' files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -- "$RUNNER_TEMP/dl"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/dl" \
+            --name linux-arm64 --name linux-amd64 --name macos-unsigned
+      - name: Check the files against the build jobs' SHA-256
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          DEB_ARM64: ${{ needs.linux.outputs.deb_arm64 }}
+          DEB_AMD64: ${{ needs.linux.outputs.deb_amd64 }}
+          TAR: ${{ needs.macos.outputs.tar }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'the check job gave no x.y.z version: %s\n' "$VERSION" >&2; exit 1; }
+          dl="$RUNNER_TEMP/dl"
+          check() {
+            local file="$1" want="$2" got
+            [[ "$want" =~ ^[0-9a-f]{64}$ ]] || { printf '%s: the build job gave no SHA-256\n' "$file" >&2; exit 1; }
+            [[ -f "$file" && ! -L "$file" ]] || { printf '%s is missing or is not a plain file\n' "$file" >&2; exit 1; }
+            got="$(shasum -a 256 -- "$file")"
+            got="${got%% *}"
+            [[ "$got" == "$want" ]] || { printf '%s: sha256 %s, the build job made %s\n' "$file" "$got" "$want" >&2; exit 1; }
+            printf '%s  %s\n' "$got" "$file"
+          }
+          check "$dl/linux-arm64/shellcue_${VERSION}_arm64.deb" "$DEB_ARM64"
+          check "$dl/linux-amd64/shellcue_${VERSION}_amd64.deb" "$DEB_AMD64"
+          check "$dl/macos-unsigned/ShellCue-unsigned.tar" "$TAR"
+          mkdir -p -- "$HOME/shellcue/build/unsigned"
+          cp -- "$dl/macos-unsigned/ShellCue-unsigned.tar" "$HOME/shellcue/build/unsigned/ShellCue-unsigned.tar"
+      - name: sign-import
+        env:
+          SHELLCUE_RELEASE_P12_BASE64: ${{ secrets.SHELLCUE_RELEASE_P12_BASE64 }}
+          SHELLCUE_RELEASE_P12_PASSWORD: ${{ secrets.SHELLCUE_RELEASE_P12_PASSWORD }}
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos sign-import
+      - name: sign-packed
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos sign-packed
+      - name: Delete the signing identity
+        if: always()
+        run: rm -rf -- "$HOME/shellcue-signing"
+      - name: Gather the release files
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'the check job gave no x.y.z version: %s\n' "$VERSION" >&2; exit 1; }
+          out="$RUNNER_TEMP/release"
+          mkdir -- "$out"
+          cp -- "$HOME/shellcue/build/macos/ShellCue.dmg" "$out/ShellCue-$VERSION-arm64.dmg"
+          cp -- "$RUNNER_TEMP/dl/linux-arm64/shellcue_${VERSION}_arm64.deb" "$out/"
+          cp -- "$RUNNER_TEMP/dl/linux-amd64/shellcue_${VERSION}_amd64.deb" "$out/"
+          bash "$HOME/shellcue/scripts/release/prepare.sh" "$GITHUB_REF_NAME" "$out"
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'the check job gave no x.y.z version: %s\n' "$VERSION" >&2; exit 1; }
+          out="$RUNNER_TEMP/release"
+          tag="$GITHUB_REF_NAME"
+          prerelease=""
+          case "$tag" in
+            *-rc.*) prerelease="--prerelease" ;;
+          esac
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "ShellCue ${tag#v}" --notes-file "$out/notes.md" ${prerelease:+"$prerelease"} \
+            "$out/ShellCue-$VERSION-arm64.dmg" "$out/shellcue_${VERSION}_arm64.deb" "$out/shellcue_${VERSION}_amd64.deb" \
+            "$out/install-shellcue.sh"
+      - name: Summary
+        run: |
+          sum="$(shasum -a 256 -- "$RUNNER_TEMP/release/install-shellcue.sh")"
+          {
+            printf '### Draft release %s\n\n' "$GITHUB_REF_NAME"
+            printf 'install-shellcue.sh sha256 `%s`\n\n' "${sum%% *}"
+            printf 'Next: open the draft on the Releases page, check its notes and its four files, then publish it by hand.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
