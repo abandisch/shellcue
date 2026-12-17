@@ -19,6 +19,8 @@ export type Suggestion<ArgT = Metadata.ArgMeta> = Override<
     args?: ArgT[];
     // Generator information to determine whether suggestion should be filtered.
     generator?: Fig.Generator;
+    // Set where generator results become suggestions: their text is data, never shell syntax.
+    fromGenerator?: boolean;
     getQueryTerm?: (x: string) => string;
     fuzzyMatchData?: (Result | null)[];
     originalType?: SuggestionType;

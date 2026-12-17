@@ -5,7 +5,7 @@ const completionSpec: Fig.Spec = {
   args: {
     name: "version",
     generators: {
-      script: ["infracost", "--version"],
+      script: ["cat", "VERSION"],
       postProcess: (out) => [{ name: clean(out) ?? out }],
     },
   },

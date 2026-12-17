@@ -32,6 +32,7 @@ import { GeneratorState } from "../generators/helpers";
 import { getFullHistorySuggestions } from "../history";
 import { createGeneratorState } from "./generators";
 import { createInsertionState } from "./insertion";
+import { withoutUnsafeSuggestions } from "./shellText";
 
 const initialState: Partial<AutocompleteState> = {
   figState: initialFigState,
@@ -151,6 +152,8 @@ const computeSuggestions = (
   } else if (state.historyModeEnabled) {
     suggestions = historySuggestions;
   }
+
+  suggestions = withoutUnsafeSuggestions(suggestions);
 
   suggestions = updatePriorities(
     suggestions,

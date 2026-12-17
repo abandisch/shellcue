@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
+import { checkSource, loadRules } from "./rules.js";
 
 // A trailing "/" drops the whole directory.
 const DROPPED_SPECS = [
@@ -13,7 +14,7 @@ const DROPPED_SPECS = [
   "@withfig/autocomplete-tools",
   "example/",
 ];
-const HELPER_MODULES = ["heroku/shared", "deno/generators", "aws/regions"];
+const HELPER_MODULES = ["deno/generators", "aws/regions"];
 const ALLOWED_PACKAGES = new Set([
   "@fig/autocomplete-generators",
   "@fig/autocomplete-helpers",
@@ -30,6 +31,8 @@ const STORE_DIR = fileURLToPath(
 );
 const REMOTE_ICON = /\bicon:\s*"https?:\/\/[^"\\\n]*"/g;
 const MAX_LISTED = 20;
+const FIX_HINT =
+  "To fix: remove the command from the spec in shellcue-specs/src, or, after a safety review, add it to packages/spec-compiler/allowed-commands.txt (commands) or packages/spec-compiler/reviewed-shell-strings.json (shell strings).";
 
 const listed = (list, name) =>
   list.some((entry) =>
@@ -77,7 +80,14 @@ async function collectSources(dir, found = [], links = [], specs = true) {
   return { found, links };
 }
 
-function guardPlugin(realSrc, realWrapper, realStore, counts) {
+function guardPlugin(
+  realSrc,
+  realWrapper,
+  realStore,
+  counts,
+  rules,
+  findings,
+) {
   return {
     name: "shellcue-spec-guard",
     setup(build) {
@@ -130,6 +140,10 @@ function guardPlugin(realSrc, realWrapper, realStore, counts) {
           counts.icons += 1;
           return "icon: undefined";
         });
+        const rel = path.relative(realSrc, args.path).split(path.sep).join("/");
+        for (const problem of await checkSource(contents, rules)) {
+          findings.push(`${rel}: ${problem}`);
+        }
         return { contents, loader: "ts" };
       });
     },
@@ -200,6 +214,8 @@ export async function compileSpecs({ srcDir, outDir }) {
   const realWrapper = await fs.realpath(GENERATORS_WRAPPER);
   const realStore = await fs.realpath(STORE_DIR);
   const counts = { icons: 0 };
+  const rules = await loadRules();
+  const findings = [];
   const result = await esbuild.build({
     entryPoints: entries.map(({ file, name }) => ({ in: file, out: name })),
     outdir: absOut,
@@ -216,7 +232,9 @@ export async function compileSpecs({ srcDir, outDir }) {
     logLevel: "silent",
     // The specs repo's tsconfig.json must not steer resolution.
     tsconfigRaw: {},
-    plugins: [guardPlugin(realSrc, realWrapper, realStore, counts)],
+    plugins: [
+      guardPlugin(realSrc, realWrapper, realStore, counts, rules, findings),
+    ],
   });
 
   const offenders = [];
@@ -230,6 +248,9 @@ export async function compileSpecs({ srcDir, outDir }) {
     }
     if (isInside(realSrc, real)) {
       const name = toSpecName(realSrc, real);
+      if (!real.endsWith(".ts")) {
+        offenders.push(`not a .ts source: ${input}`);
+      }
       if (name.split("/").includes("node_modules")) {
         offenders.push(`node_modules inside the specs: ${input}`);
       }
@@ -240,6 +261,7 @@ export async function compileSpecs({ srcDir, outDir }) {
       offenders.push(`input outside the specs: ${input}`);
     }
   }
+  offenders.push(...findings.sort());
 
   const { emitted, bytes, offenders: outputOffenders } = checkOutputs(
     result.metafile.outputs,
@@ -268,7 +290,7 @@ export async function compileSpecs({ srcDir, outDir }) {
   }
   if (offenders.length > 0) {
     throw new Error(
-      `spec validation failed (${offenders.length}):\n  ${formatList(offenders)}`,
+      `spec validation failed (${offenders.length}):\n  ${formatList(offenders)}\n${FIX_HINT}`,
     );
   }
 

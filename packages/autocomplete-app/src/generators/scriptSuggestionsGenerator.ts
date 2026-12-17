@@ -75,9 +75,10 @@ export async function getScriptSuggestions(
     }
 
     // Generator can either output an array of strings or an array of suggestion objects.
+    // A plain string is a name, inserted through the escape, never raw.
     return result.map((item) =>
       typeof item === "string"
-        ? { type: "arg", name: item, insertValue: item, isDangerous }
+        ? { type: "arg", name: item, isDangerous }
         : { ...item, type: item.type || "arg" },
     );
   } catch (e) {

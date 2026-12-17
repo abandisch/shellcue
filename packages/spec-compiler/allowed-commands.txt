@@ -1,0 +1,152 @@
+apt list
+apt list --installed
+apt list --upgradable
+asdf list ...
+asdf plugin-list
+assimp listexport
+assimp listext
+aws configure list-profiles
+aws-vault list --profiles
+bat --list-languages
+bat --list-themes
+brew casks
+brew formulae
+brew list -1
+brew list -1 --cask
+brew tap
+cat ...
+chsh -l
+conda config --show
+conda env list
+conda list
+conda list --json
+defaultbrowser
+defaults domains
+docker context list --format "{{ json . }}"
+docker image ls --format "{{ json . }}"
+docker image ls --format {{.Repository}}:{{.Tag}}
+docker images --format "{{.Repository}} {{.Size}} {{.Tag}} {{.ID}}"
+docker images -a --format "{{ json . }}"
+docker network list --format "{{ json . }}"
+docker node list --format "{{ json . }}"
+docker plugin list --format "{{ json . }}"
+docker ps --filter status=paused --format "{{ json . }}"
+docker ps --format "{{ json . }}"
+docker ps -a --format "{{ json . }}"
+docker secret list --format "{{ json . }}"
+docker service list --format "{{ json . }}"
+docker stack list --format "{{ json . }}"
+docker volume list --format "{{ json . }}"
+docker volume ls --format "{{ json . }}"
+dscacheutil -q ...
+dscl . -list ...
+dscl localhost -list ...
+echo ...
+envchain --list
+ffmpeg -codecs
+ffmpeg -devices
+find ...
+fnm list
+gh alias list
+git --no-optional-locks branch --no-color --sort=-committerdate
+git --no-optional-locks branch -a --no-color --sort=-committerdate
+git --no-optional-locks branch -r --no-color --sort=-committerdate
+git --no-optional-locks config --get-regexp ^alias.
+git --no-optional-locks diff --cached --name-only
+git --no-optional-locks diff --name-only
+git --no-optional-locks log --oneline
+git --no-optional-locks remote -v
+git --no-optional-locks stash list
+git --no-optional-locks status --short
+git --no-optional-locks tag --list --sort=-committerdate
+git branch --no-color
+git config --get ...
+git config --get-regexp .*
+git diff --staged
+git help -a
+git log --pretty=format:%s --abbrev-commit --max-count=20
+git remote
+git rev-list --all --oneline
+git rev-list --all --oneline --abbrev-commit
+git-profile list
+gpg --version
+grep ...
+herd list --raw
+hyper list
+ibus list-engine
+ifconfig
+jenv commands
+jenv plugins
+jenv shims --short
+jenv versions --bare
+k3d cluster list --no-headers
+k3d node list --no-headers
+k3d registry list --no-headers
+kind get clusters
+kind get nodes -A
+kubectl config get-clusters
+kubectl config get-contexts -o name
+kubectx
+kubectx -c
+kubens -c
+launchctl list
+limactl list --quiet
+ls ...
+mackup list
+man -k .
+mdfind kMDItemContentTypeTree=com.apple.application-bundle -onlyin ...
+multipass list --format=json
+networksetup -listBonds
+networksetup -listallhardwareports
+networksetup -listallnetworkservices
+networksetup -listlocations
+networksetup -listpppoeservices
+op account list --format json
+pandoc --list-input-formats
+pandoc --list-output-formats
+pip list
+pipx list --short
+pkgutil --files ...
+pkgutil --groups
+pkgutil --pkgs
+podman image ls --format "{{ json . }}"
+podman images --format "{{.Repository}} {{.Size}} {{.Tag}} {{.ID}}"
+podman images -a --format "{{ json . }}"
+podman network list --format "{{ json . }}"
+podman ps --filter status=paused --format "{{ json . }}"
+podman ps --format "{{ json . }}"
+podman ps -a --format "{{ json . }}"
+podman secret list --format "{{ json . }}"
+podman volume list --format "{{ json . }}"
+pyenv install -l
+pyenv versions
+rancher server ls
+rbenv install -L
+rbenv versions --bare
+rclone listremotes
+rustup toolchain list
+scc --language
+shortcuts list
+shortcuts list --folders
+sysctl -A -N
+sysctl -n hw.ncpu
+system_profiler SPDisplaysDataType -json
+systemctl list-unit-files -o json --all --full ...
+systemctl list-units -o json --all --full ...
+tailscale status --json
+tfenv list
+tmux ls
+tmux lsb
+tmux lsc
+tmux lsp
+tmux lsw
+tmuxinator list -n
+tokei --languages
+valet list --raw
+watson log --json --reverse
+watson projects
+watson tags
+xcodes installed
+ykman list --readers
+zellij list-sessions -n
+zoxide query --list --score -- ...

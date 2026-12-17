@@ -1,4 +1,4 @@
 export const denoTasks: Fig.Generator = {
-  script: ["deno", "task"],
+  script: ["cat", "deno.json"],
   postProcess: (out) => out.split("\n").map((name) => ({ name })),
 };

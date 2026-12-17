@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { checkOutputs, compileSpecs } from "../src/compile.js";
+import { checkCode, parseEntry } from "../src/rules.js";
 
 const FIXTURES = fileURLToPath(new URL("./fixtures/", import.meta.url));
 const tempDirs = [];
@@ -206,6 +207,259 @@ describe("compileSpecs refuses", () => {
     await expect(compileInto(fixtureSrc("top-level-index"))).rejects.toThrow(
       'a top-level spec named "index" is not allowed',
     );
+  });
+});
+
+describe("compileSpecs program rules", () => {
+  it("accepts allowed programs, reviewed shell strings and description text", async () => {
+    const { outDir } = await compileInto(fixtureSrc("rules-ok"));
+    expect(await listFiles(outDir)).toEqual(["index.json", "tool.js"]);
+  });
+
+  it("refuses a command that is not on the allow-list and says what to do", async () => {
+    const error = await compileInto(fixtureSrc("not-allowed")).catch((e) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toContain(
+      'net.ts: command "curl -s https://example.invalid/search" is not on the allow-list',
+    );
+    expect(error.message).toContain("allowed-commands.txt");
+    expect(error.message).toContain("reviewed-shell-strings.json");
+  });
+
+  it("refuses a program name that is not a literal", async () => {
+    await expect(compileInto(fixtureSrc("not-literal"))).rejects.toThrow(
+      "dyn.ts: a program name is not a string literal",
+    );
+  });
+
+  it("refuses a shell string that is not reviewed", async () => {
+    await expect(compileInto(fixtureSrc("shell-string"))).rejects.toThrow(
+      'sh.ts: shell "bash" runs a string that is not on the reviewed list',
+    );
+  });
+
+  it("refuses an executor called with a string", async () => {
+    await expect(compileInto(fixtureSrc("executor-string"))).rejects.toThrow(
+      'str.ts: executor "run" is used without an object literal',
+    );
+  });
+
+  it("refuses a script function that returns an array built elsewhere", async () => {
+    await expect(compileInto(fixtureSrc("script-function"))).rejects.toThrow(
+      "fn.ts: a script is not built from an array literal",
+    );
+  });
+
+  it("refuses a .js helper, which is never checked", async () => {
+    await expect(compileInto(fixtureSrc("js-helper"))).rejects.toThrow(
+      "not a .ts source: helper.js",
+    );
+  });
+
+  it("refuses network, eval and global object uses in code", async () => {
+    const error = await compileInto(fixtureSrc("forbidden-globals")).catch(
+      (e) => e,
+    );
+    expect(error).toBeInstanceOf(Error);
+    for (const line of [
+      'document.ts: uses "document"',
+      'eval.ts: uses "eval"',
+      'eventsource.ts: uses "EventSource"',
+      'fetch.ts: uses "fetch"',
+      'function.ts: uses "Function"',
+      'globalthis.ts: uses "globalThis"',
+      "import.ts: uses dynamic import()",
+      'self.ts: uses "self"',
+      'websocket.ts: uses "WebSocket"',
+      'window.ts: uses "window"',
+      'xhr.ts: uses "XMLHttpRequest"',
+    ]) {
+      expect(error.message).toContain(`\n  ${line}`);
+    }
+  });
+
+  it("keeps network clients and runners off the committed allow-list", async () => {
+    const programs = (
+      await fs.readFile(
+        fileURLToPath(new URL("../allowed-commands.txt", import.meta.url)),
+        "utf8",
+      )
+    )
+      .split("\n")
+      .map((line) => line.split(" ")[0]);
+    for (const name of ["curl", "wget", "npx", "make", "npm", "bash"]) {
+      expect(programs).not.toContain(name);
+    }
+  });
+});
+
+describe("checkCode", () => {
+  const rules = {
+    commands: [
+      "cat ...",
+      "find ...",
+      "git --no-optional-locks branch ...",
+      "git branch",
+      "ls ...",
+    ].map(parseEntry),
+    shellStrings: new Set(["ls -1"]),
+  };
+
+  it("ignores words in strings, templates and regular expressions", () => {
+    const code =
+      'const d="curl fetch(x) window";const r=/"curl"\\/[/]fetch/g;const t=`eval ${d} import(`;';
+    expect(checkCode(code, rules)).toEqual([]);
+  });
+
+  it("reads a slash after an if condition as a regular expression", () => {
+    expect(checkCode("if(a)/fetch/.test(b);", rules)).toEqual([]);
+  });
+
+  it("reads a slash after a value as division", () => {
+    expect(checkCode("const x=a/2/fetch;", rules)).toEqual(['uses "fetch"']);
+  });
+
+  it("ignores property names and keys", () => {
+    expect(checkCode("const o={fetch:1,window:2};o.document;", rules)).toEqual(
+      [],
+    );
+  });
+
+  it("checks a shell string given as command and args", () => {
+    expect(
+      checkCode('x({command:"bash",args:["-c","ls -1"]});', rules),
+    ).toEqual([]);
+    expect(
+      checkCode('x({command:"bash",args:["-c","ls -1;curl x"]});', rules),
+    ).toEqual(['shell "bash" runs a string that is not on the reviewed list']);
+  });
+
+  it("checks method scripts and shorthand programs", () => {
+    expect(checkCode('const g={script(t){return["ls"]}};', rules)).toEqual([]);
+    expect(checkCode("const g={script(t){return t}};", rules)).toEqual([
+      "a script is not built from an array literal",
+    ]);
+    expect(checkCode("const g={command,args:[]};", rules)).toEqual([
+      "a program name is not a string literal",
+    ]);
+  });
+
+  it("refuses an executor reached through a member", () => {
+    expect(
+      checkCode('const g={custom:async(t,e)=>e.call(null,"ls")};', rules),
+    ).toEqual(['executor "e" is used without an object literal']);
+  });
+
+  it("accepts an exact entry and a plain reader with any arguments", () => {
+    expect(checkCode('const g={script:["git","branch"]};', rules)).toEqual([]);
+    expect(checkCode('x({command:"git",args:["branch"]});', rules)).toEqual([]);
+    expect(checkCode('const g={script:["cat","-n","a"]};', rules)).toEqual([]);
+  });
+
+  it("refuses an exact entry with one more literal argument", () => {
+    expect(
+      checkCode('const g={script:["git","branch","-D","main"]};', rules),
+    ).toEqual(['command "git branch -D main" is not on the allow-list']);
+  });
+
+  it("refuses an open entry that is not a plain reader with only literals", () => {
+    const code =
+      'const g={script:["git","--no-optional-locks","branch","-a"]};';
+    expect(checkCode(code, rules)).toEqual([
+      'command "git --no-optional-locks branch -a" is not on the allow-list',
+    ]);
+  });
+
+  it("refuses a command that only shares its program with an entry", () => {
+    expect(checkCode('const g={script:["git","fetch"]};', rules)).toEqual([
+      'command "git fetch" is not on the allow-list',
+    ]);
+  });
+
+  it("refuses find with an action that runs or writes", () => {
+    expect(
+      checkCode('const g={script:["find",".","-exec","rm","{}",";"]};', rules),
+    ).toEqual(['find runs or writes with "-exec"']);
+    expect(checkCode('const g={script:["find",d,"-delete"]};', rules)).toEqual(
+      ['find runs or writes with "-delete"'],
+    );
+  });
+
+  it("accepts a variable only after the literal prefix", () => {
+    expect(
+      checkCode(
+        'const g={script:["git","--no-optional-locks","branch",x]};',
+        rules,
+      ),
+    ).toEqual([]);
+    expect(checkCode('const g={script:["git",x,"branch"]};', rules)).toEqual([
+      'command "git ..." is not on the allow-list',
+    ]);
+  });
+
+  it("accepts object-form args that are not a literal only for an open bare entry", () => {
+    expect(checkCode('x({command:"cat",args:files});', rules)).toEqual([]);
+    expect(checkCode('x({command:"cat",args});', rules)).toEqual([]);
+    expect(checkCode('x({command:"git",args:a});', rules)).toEqual([
+      'command "git ..." is not on the allow-list',
+    ]);
+  });
+
+  it("parses entries and refuses bad ones", () => {
+    expect(parseEntry('docker ps --format "{{ json . }}"')).toEqual({
+      words: ["docker", "ps", "--format", "{{ json . }}"],
+      open: false,
+    });
+    expect(parseEntry("asdf list ...")).toEqual({
+      words: ["asdf", "list"],
+      open: true,
+    });
+    for (const line of [
+      "git ...",
+      "git --no-optional-locks ...",
+      "git -c x=y branch",
+      "find . -delete",
+      "curl ...",
+      "ls  -1",
+      "ls ... -1",
+    ]) {
+      expect(() => parseEntry(line)).toThrow("allowed-commands.txt");
+    }
+  });
+
+  it("refuses assigning a script or command property", () => {
+    expect(checkCode('g.script=["curl"];', rules)).toEqual([
+      'assigns a "script" property',
+    ]);
+    expect(checkCode('g["command"]="curl";', rules)).toEqual([
+      'assigns a "command" property',
+    ]);
+  });
+
+  it("refuses a computed script or command key", () => {
+    expect(checkCode('const g={["script"]:["curl"]};', rules)).toEqual([
+      'uses a computed "script" key',
+    ]);
+  });
+
+  it("finds the executor of loadSpec", () => {
+    expect(
+      checkCode('const s={loadSpec:async(t,run)=>run("x")};', rules),
+    ).toEqual(['executor "run" is used without an object literal']);
+  });
+
+  it("refuses more browser globals", () => {
+    const code =
+      "navigator.sendBeacon(u);new Image();new Worker(u);new SharedWorker(u);top.x;parent.x;frames.x;";
+    expect(checkCode(code, rules)).toEqual([
+      'uses "navigator"',
+      'uses "Image"',
+      'uses "Worker"',
+      'uses "SharedWorker"',
+      'uses "top"',
+      'uses "parent"',
+      'uses "frames"',
+    ]);
   });
 });
 

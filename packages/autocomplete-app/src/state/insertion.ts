@@ -16,39 +16,74 @@ import {
 } from "../suggestions/helpers";
 import { updateAutocompleteIndexFromUserInsert } from "../suggestions/sorting";
 import { InsertPrefixError } from "./errors";
+import {
+  escapeInsertion,
+  isSafeInsertValue,
+  replaceTypedSuffix,
+} from "./shellText";
+
+// `cursor` is where the cursor ends up in `text`; only the app and static spec text set it.
+type Insertion = { text: string; cursor?: number };
+
+const CURSOR_MARKER = "{cursor}";
+
+const placeCursor = (text: string): Insertion => {
+  const index = text.indexOf(CURSOR_MARKER);
+  if (index === -1) return { text };
+  return {
+    text: text.slice(0, index) + text.slice(index + CURSOR_MARKER.length),
+    cursor: index,
+  };
+};
 
 const sendTextToTerminal = (
   state: AutocompleteState,
   item: Suggestion,
-  text: string,
+  insertion: Insertion,
   isFullCompletion: boolean,
   rootCommand: string,
 ) => {
   const {
     parserResult: { searchTerm },
-    figState: { buffer },
+    figState: { buffer, cursorLocation },
+    command,
   } = state;
   const queryTerm = getQueryTermForSuggestion(item, searchTerm);
   // See if we need to move the cursor
-  let valToInsert = text;
-  const cursorIdx = valToInsert.indexOf("{cursor}");
+  let valToInsert = insertion.text;
+  const { cursor } = insertion;
   let moveCursor = "";
-  if (cursorIdx > -1) {
-    valToInsert = valToInsert.replace(/{cursor}/, "");
-    moveCursor = "\x1b[D".repeat(valToInsert.length - cursorIdx);
+  // After a newline runs the command, cursor keys would go to the program.
+  if (
+    cursor !== undefined &&
+    cursor <= valToInsert.length &&
+    !valToInsert.endsWith("\n")
+  ) {
+    moveCursor = "\x1b[D".repeat(valToInsert.length - cursor);
   }
 
   // Get the number of characters the user has already input so we can delete them
   let numCharsToDelete = 0;
+  const tokens = command?.tokens ?? [];
+  const typedNode = tokens[tokens.length - 1]?.originalNode;
 
-  if (
-    (item.type !== "auto-execute" && item.type !== "special") ||
-    !isFullCompletion
-  ) {
-    // This assumes any search term that uses a space was done so by escaping
-    // the space with a backslash.
-    // A better solution is to map the search term to the actual user input string...
-    numCharsToDelete = queryTerm.replace(/\s/, "\\ ").length;
+  if (item.type === "history") {
+    // The entry replaces the word's unquoted text, as getFullHistorySuggestions cut it.
+    numCharsToDelete = typedNode?.innerText.length ?? 0;
+  } else {
+    const replacesTypedText =
+      (item.type !== "auto-execute" && item.type !== "special") ||
+      !isFullCompletion;
+    const replacement = replaceTypedSuffix(
+      typedNode?.text ?? "",
+      replacesTypedText ? queryTerm : "",
+    );
+    if (!replacement) {
+      logger.warn("Not inserting: the typed word cannot be replaced safely");
+      return undefined;
+    }
+    numCharsToDelete = replacement.length;
+    if (valToInsert) valToInsert = replacement.closingQuote + valToInsert;
   }
 
   if (item.type === "shortcut" && searchTerm.startsWith("?")) {
@@ -60,16 +95,23 @@ const sendTextToTerminal = (
   }
 
   // Don't delete characters if we don't have to
+  const typedBeforeCursor = buffer.slice(0, cursorLocation);
+  const deletedText = typedBeforeCursor.slice(
+    Math.max(0, typedBeforeCursor.length - numCharsToDelete),
+  );
+  // A backspace deletes a code point; numCharsToDelete counts UTF-16 units.
+  let numBackspaces =
+    [...deletedText].length + numCharsToDelete - deletedText.length;
   if (
-    valToInsert.startsWith(queryTerm) &&
-    numCharsToDelete >= queryTerm.length
+    deletedText.length === numCharsToDelete &&
+    valToInsert.startsWith(deletedText)
   ) {
-    numCharsToDelete -= queryTerm.length;
-    valToInsert = valToInsert.slice(queryTerm.length);
+    numBackspaces = 0;
+    valToInsert = valToInsert.slice(deletedText.length);
   }
 
   const finalStringToInsert =
-    "\b".repeat(numCharsToDelete) + valToInsert + moveCursor;
+    "\b".repeat(numBackspaces) + valToInsert + moveCursor;
 
   logger.info(`inserting: ${finalStringToInsert}`);
 
@@ -87,14 +129,21 @@ const sendTextToTerminal = (
 const insertString = (
   state: AutocompleteState,
   item: Suggestion,
-  text: string,
+  insertion: Insertion,
   isFullCompletion: boolean,
 ) => {
   const { command, updateVisibilityPostInsert, parserResult } = state;
   const { commandIndex } = parserResult;
   const rootCommand = command?.tokens[commandIndex]?.text || "";
 
-  sendTextToTerminal(state, item, text, isFullCompletion, rootCommand);
+  const sent = sendTextToTerminal(
+    state,
+    item,
+    insertion,
+    isFullCompletion,
+    rootCommand,
+  );
+  if (!sent) return;
 
   if (isFullCompletion) {
     const suggestionName = makeArray(item.name)[0] || "";
@@ -105,18 +154,17 @@ const insertString = (
   updateVisibilityPostInsert(item, isFullCompletion);
 };
 
-const escapeInsertion = (str: string, isFolder: boolean) => {
-  // Check if insertion character has any special chars
-  // TODO: ultimately replace this with a regex
-  const specialCharsNotSpace = "\\?*'\"#|<>()[]!&".split("");
-  if (specialCharsNotSpace.every((char) => !str.includes(char))) {
-    return !str.includes(" ") ? str : `${str.replace(/\s/g, "\\ ")}`;
+const escapeName = (name: string, item: Suggestion, startsWord: boolean) => {
+  const isFolder = item.type === "folder";
+  // A spec's own "~" or "~/..." is meant to expand.
+  if (!item.fromGenerator && (name === "~" || name.startsWith("~/"))) {
+    return `~${escapeInsertion(name.slice(1), isFolder)}`;
   }
-
-  if (isFolder) {
-    return `'${str.slice(0, -1).replace(/'/g, "'\"'\"'")}'/`;
-  }
-  return `'${str.replace(/'/g, "'\"'\"'")}'`;
+  const isFileOrFolder = item.type === "file" || isFolder;
+  // A path starting with "-" would be read as an option.
+  const path =
+    isFileOrFolder && startsWord && name.startsWith("-") ? `./${name}` : name;
+  return escapeInsertion(path, isFolder);
 };
 
 const getFullInsertion = (
@@ -124,14 +172,25 @@ const getFullInsertion = (
   searchTerm: string,
   fuzzySearch: boolean,
   preferVerboseSuggestions: boolean,
-): string => {
+): Insertion => {
+  if (item.type === "auto-execute") return { text: "\n" };
   const queryTerm = getQueryTermForSuggestion(item, searchTerm);
 
   const isFolder = item.type === "folder";
   const isFileOrFolder = item.type === "file" || isFolder;
 
   if (item.insertValue && !isFileOrFolder) {
-    return item.insertValue;
+    const { insertValue } = item;
+    if (item.fromGenerator) {
+      return {
+        text: isSafeInsertValue(insertValue)
+          ? insertValue
+          : escapeInsertion(insertValue, false),
+      };
+    }
+    // A history entry is the user's own text: kept as typed, marker included.
+    if (item.type === "history") return { text: insertValue };
+    return placeCursor(insertValue);
   }
 
   const match = getNameMatch(
@@ -140,11 +199,11 @@ const getFullInsertion = (
     fuzzySearch,
     preferVerboseSuggestions,
   );
-  if (!match) return escapeInsertion("", isFolder);
-  return escapeInsertion(
-    item.separatorToAdd ? `${match}${item.separatorToAdd}{cursor}` : match,
-    isFolder,
-  );
+  if (!match) return { text: "" };
+  const text = escapeName(match, item, queryTerm === searchTerm);
+  if (!item.separatorToAdd || item.fromGenerator) return { text };
+  const withSeparator = `${text}${item.separatorToAdd}`;
+  return { text: withSeparator, cursor: withSeparator.length };
 };
 
 const makeInsertTextForItem =
@@ -156,12 +215,13 @@ const makeInsertTextForItem =
       fuzzySearchEnabled,
       settings,
     } = state;
-    let text = getFullInsertion(
+    const { text: fullText, cursor } = getFullInsertion(
       item,
       searchTerm,
       fuzzySearchEnabled,
       settings[SETTINGS.PREFER_VERBOSE_SUGGESTIONS] as boolean,
     );
+    let text = fullText;
 
     if (execute && item.type !== "auto-execute") {
       text += "\n";
@@ -177,7 +237,7 @@ const makeInsertTextForItem =
       text += " ";
     }
 
-    return insertString(state, item, text, true);
+    return insertString(state, item, { text, cursor }, true);
   };
 
 const makeInsertCommonPrefix =
@@ -242,7 +302,11 @@ const makeInsertCommonPrefix =
     if (!sharedPrefix || sharedPrefix === queryTerm) {
       throw new InsertPrefixError("No remaining prefix to insert");
     }
-    const text = sharedPrefix.replace(/\s/g, "\\ ");
+    const text = escapeName(
+      sharedPrefix,
+      typeFilterItem,
+      queryTerm === searchTerm,
+    );
     if (
       text ===
       getFullInsertion(
@@ -250,14 +314,14 @@ const makeInsertCommonPrefix =
         searchTerm,
         fuzzySearchEnabled,
         settings[SETTINGS.PREFER_VERBOSE_SUGGESTIONS] as boolean,
-      )
+      ).text
     ) {
       if (selectedItem.type === "auto-execute") {
         throw new InsertPrefixError(`Cannot auto-execute using common prefix`);
       }
       return insertTextForItem(selectedItem);
     }
-    return insertString(state, selectedItem, text, false);
+    return insertString(state, selectedItem, { text }, false);
   };
 
 export const createInsertionState = (

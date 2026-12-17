@@ -1,7 +1,7 @@
 import { getVersionFromVersionedSpec } from "@fig/autocomplete-helpers";
 import { splitPath } from "@shellcue/shared/utils";
 import { SpecLocation } from "@shellcue/shared/internal";
-import { SpecFileImport, getVersionFromFullFile } from "./loadHelpers.js";
+import { SpecFileImport } from "./loadHelpers.js";
 import { WrongDiffVersionedSpecError } from "./errors.js";
 import { importSpecFromLocation } from "./loadSpec.js";
 
@@ -11,8 +11,8 @@ export const tryResolveSpecToSubcommand = async (
 ): Promise<Fig.Subcommand> => {
   if (typeof spec.default === "function") {
     // Handle versioned specs, either simple versioned or diff versioned.
-    const cliVersion = await getVersionFromFullFile(spec, location.name);
-    const subcommandOrDiffVersionInfo = await spec.default(cliVersion);
+    // No version probe runs: without a version the newest spec is used.
+    const subcommandOrDiffVersionInfo = await spec.default(undefined);
 
     if ("versionedSpecPath" in subcommandOrDiffVersionInfo) {
       // Handle diff versioned specs.
