@@ -89,7 +89,7 @@ url="https://github.com/abandisch/shellcue/releases/download/$tag"
         printf "The app is signed with the project's own self-signed certificate. It is not notarised by Apple.\n\n"
     fi
     printf '## Linux\n\n'
-    printf 'Linux support is experimental. ShellCue needs zsh on Linux as on macOS, and Ubuntu starts bash unless you change that: install zsh, make it your login shell, log out and log in, then run `shellcue setup`. The arm64 package has been used on a desktop only in two virtual machines. The amd64 package was built and unit-tested on GitHub, but has never been run on a desktop. See "Linux status" in the README.\n'
+    printf 'Linux support is experimental. ShellCue needs zsh on Linux as on macOS, and Ubuntu starts bash unless you change that: if you have not already, install zsh, make it your login shell, and log out and log in; then run `shellcue setup`. The arm64 package has been used on a desktop only in two virtual machines. The amd64 package was built and unit-tested on GitHub, but has never been run on a desktop. See "Linux status" in the README.\n'
 } > "$dir/notes.md"
 
 printf 'prepared %s and %s\n' "$script" "$dir/notes.md"

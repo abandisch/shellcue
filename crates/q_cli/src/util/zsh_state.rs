@@ -27,17 +27,21 @@ pub fn is_zsh(path: &Path) -> bool {
     Shell::try_find_shell(path) == Some(Shell::Zsh)
 }
 
-fn shell_name(path: &Path) -> Option<String> {
-    path.file_name().map(|name| name.to_string_lossy().into_owned())
+/// Matched whole (an exe path has no login `-`); same list as the installer's `zsh_state`.
+const OTHER_SHELLS: [&str; 12] = [
+    "sh", "bash", "dash", "fish", "ksh", "mksh", "tcsh", "csh", "nu", "pwsh", "xonsh", "elvish",
+];
+
+/// The name of a known shell other than zsh; `None` for any other program, such as sudo or nologin.
+fn other_shell(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    (!is_zsh(path) && OTHER_SHELLS.contains(&name)).then(|| name.to_owned())
 }
 
 impl ZshState {
-    /// The login shell's name, only when it is known and is not zsh.
+    /// The login shell's name, only when it is a known shell other than zsh.
     fn other_login_shell(&self) -> Option<String> {
-        self.login_shell
-            .as_deref()
-            .filter(|path| !is_zsh(path))
-            .and_then(shell_name)
+        self.login_shell.as_deref().and_then(other_shell)
     }
 
     pub fn relogin_needed(&self) -> bool {
@@ -85,7 +89,7 @@ pub enum ShellCheck {
     Warning(String),
 }
 
-/// `current_shell` is the program `doctor` was started from; `None` when it cannot be read.
+/// `current_shell` is `doctor`'s parent, maybe sudo or an editor; `None` when it cannot be read.
 pub fn shell_check(zsh: &ZshState, current_shell: Option<&Path>) -> ShellCheck {
     if zsh.zsh_missing {
         return ShellCheck::Error {
@@ -93,7 +97,7 @@ pub fn shell_check(zsh: &ZshState, current_shell: Option<&Path>) -> ShellCheck {
             info: zsh.numbered_steps(),
         };
     }
-    if let Some(current) = current_shell.filter(|path| !is_zsh(path)).and_then(shell_name) {
+    if let Some(current) = current_shell.and_then(other_shell) {
         let info = if zsh.relogin_needed() {
             zsh.numbered_steps()
         } else {
@@ -272,6 +276,85 @@ mod tests {
                     "{login_shell:?} {current:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn other_shells_pinned() {
+        assert_eq!(OTHER_SHELLS, [
+            "sh", "bash", "dash", "fish", "ksh", "mksh", "tcsh", "csh", "nu", "pwsh", "xonsh", "elvish"
+        ]);
+        for name in OTHER_SHELLS {
+            for path in [format!("/usr/bin/{name}"), format!("/bin/{name}")] {
+                assert_eq!(
+                    state(false, Some(path.as_str())).problem(),
+                    Some(format!("Your login shell is {name}, so new terminals start {name}.")),
+                    "{path}"
+                );
+                assert_eq!(
+                    shell_check(&state(false, Some("/usr/bin/zsh")), Some(Path::new(&path))),
+                    ShellCheck::Error {
+                        reason: format!("Current shell is {name}, not zsh."),
+                        info: vec!["ShellCue works in zsh only. Run `zsh` to start zsh in this terminal.".into()],
+                    },
+                    "{path}"
+                );
+            }
+        }
+        for path in [
+            "/usr/bin/sudo",
+            "/usr/bin/make",
+            "/usr/bin/node",
+            "/usr/bin/nvim",
+            "/usr/sbin/nologin",
+            "/bin/false",
+            "/bin/sync",
+            "-bash",
+            "/usr/bin/bash5",
+            "/usr/bin/zsh",
+            "",
+        ] {
+            let zsh = state(false, Some(path));
+            assert_eq!(zsh.problem(), None, "{path}");
+            assert!(zsh.commands().is_empty(), "{path}");
+            assert!(!zsh.relogin_needed(), "{path}");
+            assert_eq!(
+                shell_check(&state(false, Some("/usr/bin/zsh")), Some(Path::new(path))),
+                ShellCheck::Fine,
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn unlisted_login_shell_says_nothing_about_it() {
+        for login_shell in ["/usr/sbin/nologin", "/bin/false", "/bin/sync"] {
+            let zsh = state(true, Some(login_shell));
+            assert_eq!(zsh.problem().as_deref(), Some("zsh is not installed."), "{login_shell}");
+            assert_eq!(zsh.commands(), vec!["Install zsh: `sudo apt install zsh`"], "{login_shell}");
+            assert!(!zsh.relogin_needed(), "{login_shell}");
+        }
+    }
+
+    #[test]
+    fn shell_check_parent_not_a_shell_falls_through() {
+        for current in ["/usr/bin/sudo", "/usr/bin/make", "/usr/bin/node", "/usr/bin/nvim"] {
+            for login_shell in [Some("/usr/bin/zsh"), Some("/usr/sbin/nologin"), None] {
+                assert_eq!(
+                    shell_check(&state(false, login_shell), Some(Path::new(current))),
+                    ShellCheck::Fine,
+                    "{current} {login_shell:?}"
+                );
+            }
+            assert_eq!(
+                shell_check(&state(false, Some("/usr/bin/bash")), Some(Path::new(current))),
+                ShellCheck::Warning(
+                    "Your login shell is bash, so new terminals start bash. ShellCue works in zsh only. \
+                     To make zsh your login shell, run `chsh -s /usr/bin/zsh`, then log out and log in again."
+                        .into()
+                ),
+                "{current}"
+            );
         }
     }
 }

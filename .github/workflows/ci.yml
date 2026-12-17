@@ -38,6 +38,9 @@ jobs:
           git fetch --quiet --depth 1 origin "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      # Needs no build output, so it runs first.
+      - name: installer-functions
+        run: bash "$HOME/shellcue/scripts/ci/installer-functions.sh"
       - name: tools
         run: bash "$HOME/shellcue/scripts/ci/step.sh" linux tools
       - name: fetch
@@ -74,6 +77,9 @@ jobs:
           git fetch --quiet --depth 1 origin "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      # Needs no build output, so it runs first.
+      - name: installer-functions
+        run: bash "$HOME/shellcue/scripts/ci/installer-functions.sh"
       - name: tools
         run: bash "$HOME/shellcue/scripts/ci/step.sh" macos tools
       - name: fetch

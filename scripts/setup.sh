@@ -50,7 +50,6 @@ install_rust() {
 
   rustup default stable
   rustup toolchain install nightly
-  cargo install typos-cli
 
   if [[ "$OS" == "Darwin" ]]; then
     rustup target add aarch64-apple-darwin
@@ -88,8 +87,8 @@ setup_mise() {
   mise install
 }
 
-setup_precommit() {
-  echo "Installing pre-commit hooks..."
+install_node_packages() {
+  echo "Installing the Node packages (install scripts off)..."
   mise exec -- pnpm install --ignore-scripts
 }
 
@@ -106,6 +105,6 @@ fi
 
 install_rust
 setup_mise
-setup_precommit
+install_node_packages
 
 echo "✅ Setup complete! Follow the instructions in the README to get started."

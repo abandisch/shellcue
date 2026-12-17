@@ -190,7 +190,7 @@ install_macos() {
     staging=1
     ditto "$tmp/mnt/ShellCue.app" "$STAGED"
     codesign --verify --strict --deep "$STAGED" || die "the app's code signature does not verify; nothing was installed."
-    detach_image || true
+    detach_image || detach_image force || true
     attached=0
 
     if [ "$replacing" = 1 ] && running; then
@@ -235,10 +235,10 @@ zsh_state() {
     entry=$(getent passwd "$(id -u)" 2>/dev/null) || entry=''
     login_shell=${entry##*:}
     login_shell=${login_shell##*/}
-    # Like Shell::try_find_shell in crates/fig_util/src/shell.rs.
+    # Same list as OTHER_SHELLS in crates/q_cli/src/util/zsh_state.rs; any other name, such as nologin, is not a shell.
     case "$login_shell" in
-        ''|*zsh*) login_other=0 ;;
-        *) login_other=1 ;;
+        sh|bash|dash|fish|ksh|mksh|tcsh|csh|nu|pwsh|xonsh|elvish) login_other=1 ;;
+        *) login_other=0 ;;
     esac
 }
 
