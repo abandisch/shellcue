@@ -96,7 +96,7 @@ pub enum FigMessageParseError {
     InvalidMessageType([u8; 8]),
     #[error("failed to convert int: {0}")]
     TryFromInt(#[from] TryFromIntError),
-    #[error("message body of {0} bytes is over the limit of {} bytes", MAX_MESSAGE_LEN)]
+    #[error("message body of {0} bytes is over the limit of {limit} bytes", limit = MAX_MESSAGE_LEN)]
     TooLarge(usize),
     #[error(transparent)]
     Io(#[from] std::io::Error),
