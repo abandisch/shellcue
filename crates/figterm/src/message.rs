@@ -1,3 +1,7 @@
+use std::ffi::{
+    OsStr,
+    OsString,
+};
 use std::path::{
     Path,
     PathBuf,
@@ -79,23 +83,83 @@ fn working_directory(path: Option<&str>, shell_state: &ShellState) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-fn create_command(executable: impl AsRef<Path>, working_directory: impl AsRef<Path>) -> Command {
+/// Keeps programs run for specs from updating themselves, phoning home or taking git locks.
+fn quiet_env(git_config_count: Option<&str>) -> Vec<(String, String)> {
+    let index = git_config_count
+        .and_then(|count| count.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    [
+        ("HOMEBREW_NO_AUTO_UPDATE", "1"),
+        ("PIP_DISABLE_PIP_VERSION_CHECK", "1"),
+        ("NO_UPDATE_NOTIFIER", "1"),
+        ("COREPACK_ENABLE_NETWORK", "0"),
+        ("GOTOOLCHAIN", "local"),
+        ("GIT_OPTIONAL_LOCKS", "0"),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    .chain([
+        ("GIT_CONFIG_COUNT".to_owned(), index.saturating_add(1).to_string()),
+        (format!("GIT_CONFIG_KEY_{index}"), "core.fsmonitor".to_owned()),
+        (format!("GIT_CONFIG_VALUE_{index}"), "false".to_owned()),
+    ])
+    .collect()
+}
+
+/// Variables that make a shell or git run code or settings of the caller's choosing.
+const REMOVED_ENV: [&str; 3] = ["BASH_ENV", "ENV", "GIT_CONFIG_PARAMETERS"];
+
+/// PATH without its empty and relative entries, which resolve against the working directory.
+fn absolute_path_entries(path: Option<&str>) -> Option<OsString> {
+    std::env::join_paths(std::env::split_paths(path?).filter(|entry| entry.is_absolute()))
+        .ok()
+        .filter(|path| !path.is_empty())
+}
+
+/// The program to run: a bare name only from `path`, never searched for again elsewhere.
+fn resolve_program(executable: &Path, path: Option<&OsStr>, working_directory: &Path) -> Result<PathBuf, String> {
+    if executable.is_absolute() {
+        return Ok(executable.to_path_buf());
+    }
+    let name = executable.to_string_lossy();
+    if name.contains('/') {
+        return Err(format!("refused executable ({name}): a relative path"));
+    }
+    which::which_in(executable, path, working_directory)
+        .map_err(|err| format!("refused executable ({name}): not found in PATH: {err}"))
+}
+
+/// The value `key` will have in the child's environment.
+fn env_value(cmd: &Command, inherits_env: bool, key: &str) -> Option<String> {
+    match cmd.as_std().get_envs().find(|(name, _)| *name == key) {
+        Some((_, value)) => value.map(|value| value.to_string_lossy().into_owned()),
+        None if inherits_env => std::env::var(key).ok(),
+        None => None,
+    }
+}
+
+fn create_command(
+    executable: impl AsRef<Path>,
+    working_directory: impl AsRef<Path>,
+    request_env: Vec<EnvironmentVariable>,
+) -> Result<Command, String> {
     let env = (*SHELL_ENVIRONMENT_VARIABLES.lock().unwrap())
         .clone()
         .into_iter()
         .filter_map(|EnvironmentVariable { key, value }| value.map(|value| (key, value)))
         .collect::<Vec<_>>();
+    let inherits_env = env.is_empty();
 
-    let mut cmd = if executable.as_ref().is_absolute() {
-        Command::new(executable.as_ref())
-    } else {
-        let path = env
+    let path = match request_env.iter().rev().find(|var| var.key == "PATH") {
+        Some(var) => var.value.clone(),
+        None if inherits_env => std::env::var("PATH").ok(),
+        None => env
             .iter()
-            .find_map(|(key, value)| if key == "PATH" { Some(value.as_str()) } else { None });
-
-        which::which_in(executable.as_ref(), path, working_directory.as_ref())
-            .map_or_else(|_| Command::new(executable.as_ref()), Command::new)
+            .find_map(|(key, value)| if key == "PATH" { Some(value.clone()) } else { None }),
     };
+    let path = absolute_path_entries(path.as_deref());
+    let program = resolve_program(executable.as_ref(), path.as_deref(), working_directory.as_ref())?;
+    let mut cmd = Command::new(program);
 
     cmd.current_dir(working_directory);
 
@@ -112,7 +176,7 @@ fn create_command(executable: impl AsRef<Path>, working_directory: impl AsRef<Pa
         unsafe { cmd.pre_exec(pre_exec_fn) };
     }
 
-    if !env.is_empty() {
+    if !inherits_env {
         cmd.env_clear();
         cmd.envs(env);
     }
@@ -129,9 +193,42 @@ fn create_command(executable: impl AsRef<Path>, working_directory: impl AsRef<Pa
         ("NO_COLOR", "1"),
     ]);
 
+    for var in request_env {
+        match var.value {
+            Some(value) => cmd.env(var.key, value),
+            None => cmd.env_remove(var.key),
+        };
+    }
+
+    // Set after the page's values so they always win.
+    let git_config_count = env_value(&cmd, inherits_env, "GIT_CONFIG_COUNT");
+    cmd.envs(quiet_env(git_config_count.as_deref()));
+    for key in REMOVED_ENV {
+        cmd.env_remove(key);
+    }
+    match path {
+        Some(path) => cmd.env("PATH", path),
+        None => cmd.env_remove("PATH"),
+    };
+
     cmd.kill_on_drop(true);
 
-    cmd
+    Ok(cmd)
+}
+
+/// Keys bringing the terminal's buffer to the page's; page text with a control char is dropped.
+fn buffer_correction(buffer: &str, insertion_buffer: &str) -> String {
+    if buffer == insertion_buffer {
+        return String::new();
+    }
+    if let Some(extra) = buffer.strip_prefix(insertion_buffer) {
+        // The line editor deletes a character per backspace, not a byte.
+        return "\x08".repeat(extra.chars().count());
+    }
+    match insertion_buffer.get(buffer.len()..) {
+        Some(rest) if insertion_buffer.starts_with(buffer) && !rest.chars().any(char::is_control) => rest.to_owned(),
+        _ => String::new(),
+    }
 }
 
 /// Process the inner figterm request enum, shared between local and remote
@@ -174,15 +271,7 @@ pub async fn process_figterm_request(
                     *EXPECTED_BUFFER.lock().unwrap() = expected;
                 }
                 if let Some(ref insertion_buffer) = request.insertion_buffer {
-                    if buffer.ne(insertion_buffer) {
-                        if buffer.starts_with(insertion_buffer) {
-                            if let Some(len_diff) = buffer.len().checked_sub(insertion_buffer.len()) {
-                                insertion_string.extend(std::iter::repeat_n('\x08', len_diff));
-                            }
-                        } else if insertion_buffer.starts_with(&buffer) {
-                            insertion_string.push_str(&insertion_buffer[buffer.len()..]);
-                        }
-                    }
+                    insertion_string.push_str(&buffer_correction(&buffer, insertion_buffer));
                 }
             }
             insertion_string.push_str(&request.to_term_string());
@@ -400,18 +489,22 @@ pub async fn process_remote_message(
                 },
                 Some(Request::RunProcess(request)) => {
                     // TODO: we can infer shell as above for execute if no executable is provided.
-                    let mut cmd = create_command(
+                    let mut cmd = match create_command(
                         &request.executable,
                         working_directory(request.working_directory.as_deref(), term.shell_state()),
-                    );
+                        request.env,
+                    ) {
+                        Ok(cmd) => cmd,
+                        Err(err) => {
+                            warn!(%err, "refused executable");
+                            if let Err(err) = response_tx.send_async(make_response(Response::Error(err))).await {
+                                error!(%err, "Failed sending request response");
+                            }
+                            return Ok(());
+                        },
+                    };
 
                     cmd.args(request.arguments);
-                    for var in request.env {
-                        match var.value {
-                            Some(value) => cmd.env(var.key, value),
-                            None => cmd.env_remove(var.key),
-                        };
-                    }
 
                     tokio::spawn(async move {
                         debug!("running command");
@@ -479,15 +572,21 @@ mod tests {
 
     #[tokio::test]
     async fn test_create_command() {
-        let output = create_command("cargo", "/").output().await.unwrap();
+        let output = create_command("cargo", "/", vec![]).unwrap().output().await.unwrap();
         assert!(output.status.success());
 
-        let output = create_command("echo", "/").arg("hello world").output().await.unwrap();
+        let output = create_command("echo", "/", vec![])
+            .unwrap()
+            .arg("hello world")
+            .output()
+            .await
+            .unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, b"hello world\n");
         assert_eq!(output.stderr, b"");
 
-        let output = create_command("bash", "/")
+        let output = create_command("bash", "/", vec![])
+            .unwrap()
             .args(["-c", "echo hello world 1 1>&2; echo hello world 2; exit 25"])
             .output()
             .await
@@ -495,5 +594,121 @@ mod tests {
         assert_eq!(output.status.code(), Some(25));
         assert_eq!(output.stdout, b"hello world 2\n");
         assert_eq!(output.stderr, b"hello world 1\n");
+    }
+
+    fn page_var(key: &str, value: Option<&str>) -> EnvironmentVariable {
+        EnvironmentVariable {
+            key: key.into(),
+            value: value.map(Into::into),
+        }
+    }
+
+    fn env(cmd: &Command, key: &str) -> Option<String> {
+        env_value(cmd, false, key)
+    }
+
+    #[test]
+    fn quiet_env_wins_over_the_page() {
+        let cmd = create_command(std::env::current_exe().unwrap(), "/", vec![
+            page_var("GIT_OPTIONAL_LOCKS", Some("1")),
+            page_var("HOMEBREW_NO_AUTO_UPDATE", None),
+            page_var("GOTOOLCHAIN", Some("auto")),
+        ])
+        .unwrap();
+        for (key, value) in [
+            ("HOMEBREW_NO_AUTO_UPDATE", "1"),
+            ("PIP_DISABLE_PIP_VERSION_CHECK", "1"),
+            ("NO_UPDATE_NOTIFIER", "1"),
+            ("COREPACK_ENABLE_NETWORK", "0"),
+            ("GOTOOLCHAIN", "local"),
+            ("GIT_OPTIONAL_LOCKS", "0"),
+        ] {
+            assert_eq!(env(&cmd, key).as_deref(), Some(value), "{key}");
+        }
+    }
+
+    #[test]
+    fn quiet_env_starts_git_config_without_an_existing_count() {
+        let cmd =
+            create_command(std::env::current_exe().unwrap(), "/", vec![page_var("GIT_CONFIG_COUNT", None)]).unwrap();
+        assert_eq!(env(&cmd, "GIT_CONFIG_COUNT").as_deref(), Some("1"));
+        assert_eq!(env(&cmd, "GIT_CONFIG_KEY_0").as_deref(), Some("core.fsmonitor"));
+        assert_eq!(env(&cmd, "GIT_CONFIG_VALUE_0").as_deref(), Some("false"));
+    }
+
+    #[test]
+    fn quiet_env_appends_to_an_existing_count() {
+        let cmd = create_command(std::env::current_exe().unwrap(), "/", vec![
+            page_var("GIT_CONFIG_COUNT", Some("2")),
+            page_var("GIT_CONFIG_KEY_0", Some("user.name")),
+        ])
+        .unwrap();
+        assert_eq!(env(&cmd, "GIT_CONFIG_COUNT").as_deref(), Some("3"));
+        assert_eq!(env(&cmd, "GIT_CONFIG_KEY_0").as_deref(), Some("user.name"));
+        assert_eq!(env(&cmd, "GIT_CONFIG_KEY_2").as_deref(), Some("core.fsmonitor"));
+        assert_eq!(env(&cmd, "GIT_CONFIG_VALUE_2").as_deref(), Some("false"));
+    }
+
+    #[test]
+    fn env_value_follows_a_cleared_environment() {
+        let mut cmd = Command::new("true");
+        cmd.env_clear();
+        assert_eq!(env_value(&cmd, false, "GIT_CONFIG_COUNT"), None);
+        cmd.env("GIT_CONFIG_COUNT", "4");
+        assert_eq!(env_value(&cmd, false, "GIT_CONFIG_COUNT").as_deref(), Some("4"));
+        assert_eq!(quiet_env(Some("4"))[6].1, "5");
+    }
+
+    #[test]
+    fn create_command_removes_what_runs_code_on_start() {
+        let cmd = create_command(std::env::current_exe().unwrap(), "/", vec![
+            page_var("BASH_ENV", Some("/tmp/x")),
+            page_var("ENV", Some("/tmp/x")),
+            page_var("GIT_CONFIG_PARAMETERS", Some("'core.pager=x'")),
+        ])
+        .unwrap();
+        for key in REMOVED_ENV {
+            assert_eq!(env(&cmd, key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn absolute_path_entries_skips_empty_and_relative_entries() {
+        assert_eq!(
+            absolute_path_entries(Some(":bin:/usr/bin::./x:/bin")),
+            Some("/usr/bin:/bin".into())
+        );
+        assert_eq!(absolute_path_entries(None), None);
+        assert_eq!(absolute_path_entries(Some("bin::")), None);
+    }
+
+    #[test]
+    fn create_command_looks_only_in_absolute_entries() {
+        assert!(create_command("sh", "/", vec![page_var("PATH", Some("bin:"))]).is_err());
+        let cmd = create_command("sh", "/", vec![page_var("PATH", Some("bin::/bin"))]).unwrap();
+        assert!(Path::new(cmd.as_std().get_program()).is_absolute());
+        assert_eq!(env(&cmd, "PATH").as_deref(), Some("/bin"));
+    }
+
+    #[test]
+    fn create_command_refuses_relative_and_unknown_names() {
+        for name in ["./x", "a/b", "shellcue-no-such-program"] {
+            assert!(create_command(name, "/", vec![]).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn buffer_correction_deletes_characters() {
+        assert_eq!(buffer_correction("ab", "ab"), "");
+        assert_eq!(buffer_correction("a😀é", "a"), "\x08\x08");
+    }
+
+    #[test]
+    fn buffer_correction_types_only_plain_text() {
+        assert_eq!(buffer_correction("a", "abc"), "bc");
+        assert_eq!(buffer_correction("a", "ab\x1b[A"), "");
+        assert_eq!(buffer_correction("a", "ab\n"), "");
+        assert_eq!(buffer_correction("é", "日x"), "");
+        assert_eq!(buffer_correction("ab", "xy"), "");
     }
 }

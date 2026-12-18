@@ -69,7 +69,11 @@ export const createGeneratorState = (
       request.then((result) =>
         updateGenerator(generatorState, () => ({
           loading: false,
-          result: result.map((suggestion) => ({ ...suggestion, generator })),
+          result: result.map((suggestion) => ({
+            ...suggestion,
+            generator,
+            fromGenerator: true,
+          })),
         })),
       );
     }

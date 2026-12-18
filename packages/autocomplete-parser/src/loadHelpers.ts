@@ -1,12 +1,9 @@
-import * as semver from "semver";
 import { withTimeout } from "@shellcue/shared/utils";
-import { executeCommand } from "@shellcue/api-bindings-wrappers";
 import { MOST_USED_SPECS } from "./constants.js";
 
 export type SpecFileImport =
   | {
       default: Fig.Spec;
-      getVersionCommand?: Fig.GetVersionCommand;
     }
   | {
       default: Fig.Subcommand;
@@ -28,49 +25,6 @@ export async function importFromBundledSpecs<T = SpecFileImport>(
 
 async function jsonFromBundledSpecs(path: string): Promise<unknown> {
   return fetch(`spec://localhost/${path}.json`).then((res) => res.json());
-}
-
-const cachedCLIVersions: Record<string, string | undefined> = {};
-
-export const getCachedCLIVersion = (key: string) =>
-  cachedCLIVersions[key] ?? null;
-
-export async function getVersionFromFullFile(
-  specData: SpecFileImport,
-  name: string,
-) {
-  // if the default export is a function it is a versioned spec
-  if (typeof specData.default === "function") {
-    try {
-      const storageKey = `cliVersion-${name}`;
-      const version = getCachedCLIVersion(storageKey);
-      if (version !== null) {
-        return version;
-      }
-
-      if ("getVersionCommand" in specData && specData.getVersionCommand) {
-        const newVersion = await specData.getVersionCommand(executeCommand);
-        cachedCLIVersions[storageKey] = newVersion;
-        return newVersion;
-      }
-
-      const newVersion = semver.clean(
-        (
-          await executeCommand({
-            command: name,
-            args: ["--version"],
-          })
-        ).stdout,
-      );
-      if (newVersion) {
-        cachedCLIVersions[storageKey] = newVersion;
-        return newVersion;
-      }
-    } catch {
-      /**/
-    }
-  }
-  return undefined;
 }
 
 // TODO: cache this request using SWR strategy

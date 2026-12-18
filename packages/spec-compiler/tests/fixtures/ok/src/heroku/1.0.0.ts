@@ -1,8 +1,6 @@
-import { herokuDescription } from "./shared";
-
 const completion: Fig.Subcommand = {
   name: "heroku",
-  description: herokuDescription,
+  description: "Heroku CLI",
 };
 
 const versions: Fig.VersionDiffMap = {};

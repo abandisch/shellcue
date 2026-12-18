@@ -27,7 +27,6 @@ vi.mock("../src/loadHelpers", () => ({
     .fn()
     .mockResolvedValue({ default: { name: "loadFromBundle" } }),
   publicSpecExists: vi.fn(async (name: string) => name === "git"),
-  getVersionFromFullFile: vi.fn(),
   isDiffVersionedSpec: vi.fn(),
 }));
 
