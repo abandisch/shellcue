@@ -117,11 +117,13 @@ fn judge(
     pid: i32,
     own_exe: Option<&Path>,
     allow_unreadable: bool,
+    extra_trusted: &[&str],
 ) -> Result<(), String> {
     if peer_uid != own_uid {
         return Err(format!("run by user {peer_uid}"));
     }
     match peer_exe {
+        Some(peer_exe) if extra_trusted.iter().any(|program| peer_exe == Path::new(program)) => Ok(()),
         Some(peer_exe) => match own_exe {
             Some(own_exe) if is_trusted(peer_exe, own_exe) => Ok(()),
             _ => Err(format!("process {pid} runs {}", peer_exe.display())),
@@ -131,27 +133,47 @@ fn judge(
     }
 }
 
-fn check(stream: &UnixStream, allow_unreadable: bool) -> Result<(), ConnectError> {
+fn check(stream: &UnixStream, allow_unreadable: bool, extra_trusted: &[&str]) -> Result<(), ConnectError> {
     let cred = stream.peer_cred()?;
     let uids = (cred.uid(), nix::unistd::geteuid().as_raw());
     let pid = cred.pid().ok_or_else(|| untrusted("no process id".to_owned()))?;
     if uids.0 == uids.1 && u32::try_from(pid).is_ok_and(|pid| pid == std::process::id()) {
         return Ok(());
     }
-    judge(uids, peer_program(pid).as_deref(), pid, own_exe(), allow_unreadable).map_err(untrusted)
+    judge(
+        uids,
+        peer_program(pid).as_deref(),
+        pid,
+        own_exe(),
+        allow_unreadable,
+        extra_trusted,
+    )
+    .map_err(untrusted)
 }
+
+/// ShellCue's GNOME Shell extension runs inside GNOME Shell and sends focused-window data itself.
+#[cfg(target_os = "linux")]
+const DESKTOP_SOCKET_EXTRA_PROGRAMS: &[&str] = &["/usr/bin/gnome-shell"];
+#[cfg(not(target_os = "linux"))]
+const DESKTOP_SOCKET_EXTRA_PROGRAMS: &[&str] = &[];
 
 /// Refuses the other end of `stream` unless it is this process or a ShellCue program of the
 /// current user.
 pub fn check_peer(stream: &UnixStream) -> Result<(), ConnectError> {
-    check(stream, false)
+    check(stream, false, &[])
 }
 
 /// Like [`check_peer`], but also lets in a process of the current user whose program path cannot
 /// be read, as with hooks and one-shot commands that have exited by the time they are accepted.
 /// Only for sockets whose owner-only permissions and message allow-list are the protection.
 pub fn check_peer_or_unreadable(stream: &UnixStream) -> Result<(), ConnectError> {
-    check(stream, true)
+    check(stream, true, &[])
+}
+
+/// [`check_peer_or_unreadable`] for the desktop app's socket, which on Linux also lets in GNOME
+/// Shell run by the current user.
+pub fn check_desktop_peer(stream: &UnixStream) -> Result<(), ConnectError> {
+    check(stream, true, DESKTOP_SOCKET_EXTRA_PROGRAMS)
 }
 
 #[cfg(test)]
@@ -229,14 +251,36 @@ mod tests {
         let same_uid = (501, 501);
         let other_uid = (502, 501);
         for lenient in [false, true] {
-            assert!(judge(same_uid, trusted, 7, Some(own), lenient).is_ok());
-            assert!(judge(same_uid, other, 7, Some(own), lenient).is_err());
-            assert!(judge(same_uid, trusted, 7, None, lenient).is_err());
-            assert!(judge(other_uid, trusted, 7, Some(own), lenient).is_err());
-            assert!(judge(other_uid, None, 7, Some(own), lenient).is_err());
+            assert!(judge(same_uid, trusted, 7, Some(own), lenient, &[]).is_ok());
+            assert!(judge(same_uid, other, 7, Some(own), lenient, &[]).is_err());
+            assert!(judge(same_uid, trusted, 7, None, lenient, &[]).is_err());
+            assert!(judge(other_uid, trusted, 7, Some(own), lenient, &[]).is_err());
+            assert!(judge(other_uid, None, 7, Some(own), lenient, &[]).is_err());
         }
-        assert!(judge(same_uid, None, 7, Some(own), true).is_ok());
-        assert!(judge(same_uid, None, 7, Some(own), false).is_err());
+        assert!(judge(same_uid, None, 7, Some(own), true, &[]).is_ok());
+        assert!(judge(same_uid, None, 7, Some(own), false, &[]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_desktop_socket_lets_in_gnome_shell() {
+        let own = Some(Path::new("/usr/bin/shellcue-desktop"));
+        let gnome_shell = Some(Path::new("/usr/bin/gnome-shell"));
+        let other = Some(Path::new("/usr/bin/python3"));
+        let same_uid = (1000, 1000);
+        let none: &[&str] = &[];
+        let strict = (false, none);
+        let terminal = (true, none);
+        let desktop = (true, DESKTOP_SOCKET_EXTRA_PROGRAMS);
+
+        assert!(judge(same_uid, gnome_shell, 7, own, desktop.0, desktop.1).is_ok());
+        assert!(judge((1001, 1000), gnome_shell, 7, own, desktop.0, desktop.1).is_err());
+        for (lenient, extra) in [strict, terminal] {
+            assert!(judge(same_uid, gnome_shell, 7, own, lenient, extra).is_err());
+        }
+        for (lenient, extra) in [strict, terminal, desktop] {
+            assert!(judge(same_uid, other, 7, own, lenient, extra).is_err());
+        }
     }
 
     #[test]

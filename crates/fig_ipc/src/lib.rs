@@ -17,6 +17,7 @@ pub use error::{
     SendError,
 };
 pub use peer::{
+    check_desktop_peer,
     check_peer,
     check_peer_or_unreadable,
 };

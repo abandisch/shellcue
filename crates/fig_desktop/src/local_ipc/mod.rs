@@ -51,7 +51,7 @@ pub async fn start_local_ipc(
     let listener = fig_ipc::bind_socket(&socket_path).context("Failed creating the desktop socket")?;
 
     while let Ok((stream, _)) = listener.accept().await {
-        if fig_ipc::check_peer_or_unreadable(&stream).is_err() {
+        if fig_ipc::check_desktop_peer(&stream).is_err() {
             continue;
         }
         tokio::spawn(handle_local_ipc(
