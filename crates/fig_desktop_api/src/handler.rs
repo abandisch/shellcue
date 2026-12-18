@@ -132,7 +132,6 @@ where
             use ClientOriginatedSubMessage::{
                 GetLocalStateRequest,
                 GetSettingsPropertyRequest,
-                HistoryQueryRequest,
                 InsertTextRequest,
                 NotificationRequest,
                 PositionWindowRequest,
@@ -164,12 +163,10 @@ where
                 GetSettingsPropertyRequest(request) => settings::get(request).await,
                 // window
                 PositionWindowRequest(request) => event_handler.position_window(request!(request)).await,
-                // history
-                HistoryQueryRequest(request) => history::query(request).await,
             }
         },
         None => {
-            warn!("Missing submessage: {message:?}");
+            warn!(message_id, "Missing submessage");
             RequestResult::error("Missing submessage")
         },
     }

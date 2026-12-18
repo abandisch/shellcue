@@ -10,17 +10,16 @@ use fig_proto::remote_hooks::{
     new_preexec_hook,
     new_prompt_hook,
 };
-use flume::Sender;
-use tracing::level_filters::LevelFilter;
+use flume::{
+    Sender,
+    TrySendError,
+};
 use tracing::{
     debug,
     error,
+    warn,
 };
 
-use crate::history::{
-    HistoryCommand,
-    HistorySender,
-};
 use crate::{
     INSERT_ON_NEW_CMD,
     MainLoopEvent,
@@ -29,29 +28,41 @@ use crate::{
 
 pub struct EventHandler {
     socket_sender: Sender<Hostbound>,
-    history_sender: HistorySender,
     main_loop_sender: Sender<MainLoopEvent>,
     csi_u_enabled: bool,
 }
 
 impl EventHandler {
-    pub fn new(
-        socket_sender: Sender<Hostbound>,
-        history_sender: HistorySender,
-        main_loop_sender: Sender<MainLoopEvent>,
-    ) -> Self {
+    pub fn new(socket_sender: Sender<Hostbound>, main_loop_sender: Sender<MainLoopEvent>) -> Self {
         Self {
             socket_sender,
-            history_sender,
             main_loop_sender,
             csi_u_enabled: fig_settings::settings::get_bool_or("shellcue-term.csi-u.enabled", false),
         }
+    }
+
+    /// Runs on the main loop, which is also the only receiver, so it must never wait for room.
+    fn send_to_main_loop(&self, event: MainLoopEvent) {
+        match self.main_loop_sender.try_send(event) {
+            Ok(()) => {},
+            Err(TrySendError::Full(_)) => warn!("Main loop queue full, event dropped"),
+            Err(TrySendError::Disconnected(_)) => error!("Main loop queue closed"),
+        }
+    }
+}
+
+fn event_kind(event: &Event<'_>) -> &'static str {
+    match event {
+        Event::Prompt => "Prompt",
+        Event::PreExec => "PreExec",
+        Event::ShellChanged => "ShellChanged",
+        Event::CommandInfo(_) => "CommandInfo",
     }
 }
 
 impl EventListener for EventHandler {
     fn send_event(&self, event: Event<'_>, shell_state: &ShellState) {
-        debug!(?event, ?shell_state, "Handling event");
+        debug!(event = event_kind(&event), "Handling event");
         match event {
             Event::Prompt => {
                 let context = shell_state_to_context(shell_state);
@@ -67,28 +78,22 @@ impl EventListener for EventHandler {
                 }
 
                 if let Some((text, bracketed, execute)) = insert_on_new_cmd {
-                    self.main_loop_sender
-                        .send(MainLoopEvent::Insert {
-                            insert: text.into_bytes(),
-                            unlock: false,
-                            bracketed,
-                            execute,
-                        })
-                        .unwrap();
+                    self.send_to_main_loop(MainLoopEvent::Insert {
+                        insert: text.into_bytes(),
+                        unlock: false,
+                        bracketed,
+                        execute,
+                    });
                 }
 
-                self.main_loop_sender
-                    .send(MainLoopEvent::SetImmediateMode(false))
-                    .unwrap();
+                self.send_to_main_loop(MainLoopEvent::SetImmediateMode(false));
 
                 if let Err(err) = self.socket_sender.send(message) {
                     error!(%err, "Sender error");
                 }
 
                 if self.csi_u_enabled {
-                    if let Err(err) = self.main_loop_sender.send(MainLoopEvent::SetCsiU) {
-                        error!(%err, "Sender error");
-                    }
+                    self.send_to_main_loop(MainLoopEvent::SetCsiU);
                 }
             },
             Event::PreExec => {
@@ -96,19 +101,15 @@ impl EventListener for EventHandler {
                 let hook = new_preexec_hook(Some(context));
                 let message = hook_to_message(hook);
 
-                self.main_loop_sender.send(MainLoopEvent::UnlockInterception).unwrap();
-                self.main_loop_sender
-                    .send(MainLoopEvent::SetImmediateMode(true))
-                    .unwrap();
+                self.send_to_main_loop(MainLoopEvent::UnlockInterception);
+                self.send_to_main_loop(MainLoopEvent::SetImmediateMode(true));
 
                 if let Err(err) = self.socket_sender.send(message) {
                     error!(%err, "Sender error");
                 }
 
                 if self.csi_u_enabled {
-                    if let Err(err) = self.main_loop_sender.send(MainLoopEvent::UnsetCsiU) {
-                        error!(%err, "Sender error");
-                    }
+                    self.send_to_main_loop(MainLoopEvent::UnsetCsiU);
                 }
             },
             Event::CommandInfo(command_info) => {
@@ -116,10 +117,6 @@ impl EventListener for EventHandler {
                 let hook = new_postexec_hook(context, command_info.command.clone(), command_info.exit_code);
                 let message = hook_to_message(hook);
                 if let Err(err) = self.socket_sender.send(message) {
-                    error!(%err, "Sender error");
-                }
-
-                if let Err(err) = self.history_sender.send(HistoryCommand::Insert(command_info.clone())) {
                     error!(%err, "Sender error");
                 }
             },
@@ -133,10 +130,28 @@ impl EventListener for EventHandler {
             },
         }
     }
+}
 
-    fn log_level_event(&self, level: Option<String>) {
-        if let Err(err) = fig_log::set_log_level(level.unwrap_or_else(|| LevelFilter::INFO.to_string())) {
-            error!(%err, "Failed to set log level");
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_main_loop_queue_never_blocks_the_terminal() {
+        let (socket_sender, _socket_receiver) = flume::unbounded();
+        let (main_loop_sender, main_loop_receiver) = flume::bounded(1);
+        let handler = EventHandler {
+            socket_sender,
+            main_loop_sender,
+            csi_u_enabled: true,
+        };
+        let shell_state = ShellState::default();
+
+        for _ in 0..64 {
+            handler.send_event(Event::Prompt, &shell_state);
+            handler.send_event(Event::PreExec, &shell_state);
         }
+
+        assert_eq!(main_loop_receiver.len(), 1);
     }
 }

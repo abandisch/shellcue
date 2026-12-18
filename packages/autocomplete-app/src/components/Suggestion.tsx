@@ -5,6 +5,7 @@ import { Suggestion as SuggestionT } from "@shellcue/shared/internal";
 import { makeArray } from "@shellcue/shared/utils";
 import { getQueryTermForSuggestion } from "../suggestions/helpers";
 import SuggestionIcon from "./SuggestionIcon";
+import { splitPrefix } from "./splitPrefix";
 
 type SuggestionProps = {
   style: CSSProperties;
@@ -124,18 +125,18 @@ const getTitle = (
     } else {
       out = nameArray.map((name) => {
         try {
-          const matches = name?.match(new RegExp(`^(${queryTerm})(.*)`, "i"));
+          const matches = name ? splitPrefix(name, queryTerm) : null;
           if (matches) {
             return [
               {
                 id: elementId++,
                 type: "match",
-                highlight: matches[1],
+                highlight: matches[0],
               },
               {
                 id: elementId++,
                 type: "text",
-                text: matches[2],
+                text: matches[1],
               },
             ];
           }
@@ -171,20 +172,18 @@ const getTitle = (
     out = out.map((name) => {
       try {
         if (name.length > 0 && name[0].type === "text") {
-          const matches = name[0].text.match(
-            new RegExp(`^(${commonPrefix})(.*)`, "i"),
-          );
+          const matches = splitPrefix(name[0].text, commonPrefix);
           if (matches) {
             return [
               {
                 id: elementId++,
                 type: "prefix",
-                highlight: matches[1],
+                highlight: matches[0],
               },
               {
                 id: elementId++,
                 type: "text",
-                text: matches[2],
+                text: matches[1],
               },
               ...name.slice(1),
             ];
@@ -195,8 +194,9 @@ const getTitle = (
           name[0].type !== "text" &&
           name[1].type === "text"
         ) {
-          const matches = name[1].text.match(
-            new RegExp(`^(${commonPrefix.slice(queryTerm.length)})(.*)`, "i"),
+          const matches = splitPrefix(
+            name[1].text,
+            commonPrefix.slice(queryTerm.length),
           );
           if (matches) {
             return [
@@ -204,12 +204,12 @@ const getTitle = (
               {
                 id: elementId++,
                 type: "prefix",
-                highlight: matches[1],
+                highlight: matches[0],
               },
               {
                 id: elementId++,
                 type: "text",
-                text: matches[2],
+                text: matches[1],
               },
               ...name.slice(2),
             ];
@@ -217,7 +217,10 @@ const getTitle = (
         }
         return name;
       } catch (err) {
-        logger.warn("Error annotating marks for suggestion", err);
+        logger.warn(
+          "Error annotating marks for suggestion",
+          err instanceof Error ? err.name : typeof err,
+        );
       }
       return name;
     });

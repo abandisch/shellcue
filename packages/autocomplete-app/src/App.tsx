@@ -1,4 +1,4 @@
-import { WindowPosition, Settings } from "@shellcue/api-bindings";
+import { WindowPosition } from "@shellcue/api-bindings";
 import { SETTINGS } from "@shellcue/api-bindings-wrappers";
 import React, {
   useState,
@@ -15,7 +15,7 @@ import * as jsxRuntime from "react/jsx-runtime";
 import * as figApiBindings from "@shellcue/api-bindings";
 import { getMaxHeight, getMaxWidth, POPOUT_WIDTH } from "./window";
 import { useParseArgumentsEffect } from "./parser/hooks";
-import { loadHistory } from "./history";
+import { syncHistoryWithSetting } from "./history";
 import "./index.css";
 import AutoSizedList, { AutoSizedHandleRef } from "./components/AutoSizedList";
 
@@ -195,15 +195,10 @@ function App() {
   useFigKeypress(keypressCallback);
   useFigClearCache();
 
+  const historyMode = settings[SETTINGS.HISTORY_MODE];
   useEffect(() => {
-    Settings.get(SETTINGS.DISABLE_HISTORY_LOADING)
-      .catch(() => undefined)
-      .then((res) => {
-        if (!JSON.parse(res?.jsonBlob ?? "false")) {
-          loadHistory({});
-        }
-      });
-  }, []);
+    syncHistoryWithSetting(historyMode);
+  }, [historyMode]);
 
   useEffect(() => {
     let isMostRecentEffect = true;
@@ -227,7 +222,7 @@ function App() {
 
   useEffect(() => {
     logger.info("Setting intercept keystrokes", {
-      suggestions,
+      suggestionCount: suggestions.length,
       interceptKeystrokes,
     });
     setInterceptKeystrokes(
@@ -235,7 +230,7 @@ function App() {
       suggestions.length > 0,
       shellContext?.sessionId,
     );
-  }, [interceptKeystrokes, suggestions.length]);
+  }, [interceptKeystrokes, suggestions.length, shellContext?.sessionId]);
   useEffect(() => {
     setTheme(systemTheme, theme as string);
   }, [theme, systemTheme]);

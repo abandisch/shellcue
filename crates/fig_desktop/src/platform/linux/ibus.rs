@@ -38,6 +38,9 @@ use crate::{
     EventLoopProxy,
 };
 
+/// The members handled below; matching the whole interface would also deliver key events.
+const INPUT_CONTEXT_MEMBERS: [&str; 4] = ["FocusIn", "FocusOut", "SetCursorLocation", "SetCursorLocationRelative"];
+
 /// Connects to the `ibus-daemon` D-Bus service if not already connected, launching a task to
 /// continually listen on InputContext signals.
 pub async fn launch_ibus_connection(proxy: EventLoopProxy, platform_state: Arc<PlatformStateImpl>) -> Result<()> {
@@ -48,14 +51,17 @@ pub async fn launch_ibus_connection(proxy: EventLoopProxy, platform_state: Arc<P
     let ibus_connection = connect_to_ibus_daemon(&Context::new()).await?;
     debug!("Connected to ibus: {:?}", ibus_connection);
     platform_state.ibus_connected.store(true, Ordering::SeqCst);
-    DBusProxy::new(&ibus_connection)
-        .await?
-        .add_match_rule(
-            MatchRule::builder()
-                .interface("org.freedesktop.IBus.InputContext")?
-                .build(),
-        )
-        .await?;
+    let dbus_proxy = DBusProxy::new(&ibus_connection).await?;
+    for member in INPUT_CONTEXT_MEMBERS {
+        dbus_proxy
+            .add_match_rule(
+                MatchRule::builder()
+                    .interface("org.freedesktop.IBus.InputContext")?
+                    .member(member)?
+                    .build(),
+            )
+            .await?;
+    }
     debug!("Added eavesdrop to ibus proxy");
     let mut stream = MessageStream::from(ibus_connection);
     tokio::spawn(async move {

@@ -25,8 +25,10 @@ pub enum ConnectError {
     Io(#[from] std::io::Error),
     #[error("timeout connecting to socket")]
     Timeout,
-    #[error("invalid permissions on socket dir")]
-    IncorrectSocketPermissions,
+    #[error("refused socket path {path:?}: {reason}")]
+    UnsafeSocket { path: std::path::PathBuf, reason: &'static str },
+    #[error("refused the program at the other end of the socket: {0}")]
+    UntrustedPeer(String),
 }
 
 #[derive(Debug, Error)]

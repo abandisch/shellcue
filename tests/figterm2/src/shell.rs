@@ -85,6 +85,7 @@ impl RemoteHookHandler for RemoteHook {
         &mut self,
         _intercepted_key: InterceptedKeyHook,
         _session_id: Uuid,
+        _figterm_state: &Arc<FigtermState>,
     ) -> Result<Option<clientbound::response::Response>, Self::Error> {
         Ok(None)
     }

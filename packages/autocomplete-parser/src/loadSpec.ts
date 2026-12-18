@@ -126,7 +126,7 @@ export const loadSubcommandCached = async (
   const disabledSpecs =
     <string[]>getSetting(SETTINGS.DISABLE_FOR_COMMANDS) || [];
   if (disabledSpecs.includes(name)) {
-    localLogger.info(`Not getting path for disabled spec ${name}`);
+    localLogger.info("Not getting path for a disabled spec");
     throw new DisabledSpecError("Command requested disabled completion spec");
   }
 

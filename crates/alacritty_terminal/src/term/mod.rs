@@ -208,8 +208,6 @@ pub struct ShellState {
     pub color_support: Option<shell_color::ColorSupport>,
     /// Command info
     pub command_info: Option<CommandInfo>,
-    /// ShellCue Log Level
-    pub fig_log_level: Option<String>,
     /// OSC Lock
     pub osc_lock: bool,
 }
@@ -779,23 +777,18 @@ impl<T> Term<T> {
         self.grid.cursor.template.fig_flags.remove(FigFlags::IN_PROMPT);
     }
 
-    fn new_cmd_internal(&mut self, session_id: Option<&str>)
+    /// Fails closed: an empty id, or no local id, never matches.
+    fn is_own_session_id(&self, session_id: &str) -> bool {
+        !session_id.is_empty() && self.shell_state.local_context.session_id.as_deref() == Some(session_id)
+    }
+
+    fn new_cmd_internal(&mut self, session_id: &str)
     where
         T: EventListener,
     {
-        if let Some(remote_session_id) = session_id {
-            if remote_session_id.is_empty() {
-                // fallback for old shell integrations
-                trace!("NewCmd check remote_session_id == \"\"");
-            } else if let Some(local_session_id) = &self.shell_state.local_context.session_id {
-                trace!(
-                    "NewCmd check {remote_session_id} != {local_session_id}: {:?}",
-                    remote_session_id != local_session_id
-                );
-                if remote_session_id != local_session_id {
-                    return;
-                }
-            }
+        if !self.is_own_session_id(session_id) {
+            trace!("NewCmd ignored: session id mismatch");
+            return;
         }
 
         trace!("ShellCue new command");
@@ -851,15 +844,13 @@ impl<T> Dimensions for Term<T> {
 impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn set_title(&mut self, title: Option<String>) {
-        trace!("Setting title to '{:?}'", title);
+        trace!("Setting title");
         self.title = title;
     }
 
     /// A character to be displayed.
     #[inline(never)]
     fn input(&mut self, c: char) {
-        trace!("Input: {}", c);
-
         // Number of cells the char will occupy.
         let width = match c.width() {
             Some(width) => width,
@@ -1646,14 +1637,11 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn push_title(&mut self) {
-        trace!("Pushing '{:?}' onto title stack", self.title);
+        trace!("Pushing title onto title stack");
 
         if self.title_stack.len() >= TITLE_STACK_MAX_DEPTH {
-            let removed = self.title_stack.remove(0);
-            trace!(
-                "Removing '{:?}' from bottom of title stack that exceeds its maximum depth",
-                removed
-            );
+            self.title_stack.remove(0);
+            trace!("Removing title from bottom of title stack that exceeds its maximum depth");
         }
 
         self.title_stack.push(self.title.clone());
@@ -1664,14 +1652,17 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Attempting to pop title from stack...");
 
         if let Some(popped) = self.title_stack.pop() {
-            trace!("Title '{:?}' popped from stack", popped);
+            trace!("Title popped from stack");
             self.set_title(popped);
         }
     }
 
     #[inline]
     fn new_cmd(&mut self, session_id: &str) {
-        self.new_cmd_internal(Some(session_id));
+        if self.shell_state.osc_lock {
+            return;
+        }
+        self.new_cmd_internal(session_id);
     }
 
     #[inline]
@@ -1695,7 +1686,7 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn pre_exec(&mut self) {
-        if self.shell_state.preexec {
+        if self.shell_state.osc_lock || self.shell_state.preexec {
             return;
         }
         trace!("ShellCue PreExec");
@@ -1724,11 +1715,11 @@ impl<T: EventListener> Handler for Term<T> {
         if self.shell_state.osc_lock {
             return;
         }
-        trace!("ShellCue dir: {:?}", directory.display());
+        trace!("ShellCue dir");
         self.shell_state.get_mut_context().current_working_directory = Some(directory.to_path_buf());
         match env::set_current_dir(directory) {
             Ok(_) => {},
-            Err(err) => tracing::error!("Failed to set current dir ({}): {}", directory.display(), err),
+            Err(err) => tracing::error!("Failed to set current dir: {}", err.kind()),
         }
     }
 
@@ -1758,7 +1749,7 @@ impl<T: EventListener> Handler for Term<T> {
             return;
         }
         let shell = shell.trim().to_owned();
-        trace!("ShellCue shell: {shell:?}");
+        trace!("ShellCue shell");
         let shell_changed = match &self.shell_state.get_context().shell {
             Some(old_shell) => old_shell.ne(&shell),
             None => true,
@@ -1774,7 +1765,7 @@ impl<T: EventListener> Handler for Term<T> {
         if self.shell_state.osc_lock {
             return;
         }
-        trace!("ShellCue zsh suggestion color: {color:?}");
+        trace!("ShellCue zsh suggestion color");
 
         if let Some(color_support) = self.shell_state().color_support {
             self.shell_state.zsh_autosuggestion_color = Some(shell_color::parse_suggestion_color_zsh_autosuggest(
@@ -1789,7 +1780,7 @@ impl<T: EventListener> Handler for Term<T> {
         if self.shell_state.osc_lock || color.is_empty() {
             return;
         }
-        trace!("ShellCue suggestion color: {color:?}");
+        trace!("ShellCue suggestion color");
 
         if let Some(color_support) = self.shell_state().color_support {
             self.shell_state.fig_autosuggestion_color = Some(shell_color::parse_suggestion_color_zsh_autosuggest(
@@ -1805,7 +1796,7 @@ impl<T: EventListener> Handler for Term<T> {
             return;
         }
         let tty = tty.trim().to_owned();
-        trace!("ShellCue tty: {tty:?}");
+        trace!("ShellCue tty");
         self.shell_state.get_mut_context().tty = Some(tty);
     }
 
@@ -1820,33 +1811,19 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn username(&mut self, username: &str) {
+        if self.shell_state.osc_lock {
+            return;
+        }
         let username = username.trim().to_owned();
-        trace!("Username: {username:?}");
+        trace!("Username");
         self.shell_state.get_mut_context().username = Some(username);
     }
 
     #[inline]
-    fn log(&mut self, fig_log_level: &str) {
-        if self.shell_state.osc_lock {
-            return;
-        }
-        let fig_log_level = fig_log_level.trim().to_owned();
-        trace!("ShellCue log: {fig_log_level:?}");
-
-        self.shell_state.fig_log_level = Some(fig_log_level.clone());
-        self.event_proxy.log_level_event(Some(fig_log_level));
-    }
-
-    #[inline]
     fn osc_lock(&mut self, session_id: &str) {
-        if let Some(local_session_id) = &self.shell_state.local_context.session_id {
-            trace!(
-                "OSCLock check {session_id} != {local_session_id}: {:?}",
-                session_id != local_session_id
-            );
-            if session_id != local_session_id {
-                return;
-            }
+        if !self.is_own_session_id(session_id) {
+            trace!("OSCLock ignored: session id mismatch");
+            return;
         }
 
         self.shell_state.osc_lock = true;
@@ -1854,14 +1831,9 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn osc_unlock(&mut self, session_id: &str) {
-        if let Some(local_session_id) = &self.shell_state.local_context.session_id {
-            trace!(
-                "OSCUnlock check {session_id} != {local_session_id}: {:?}",
-                session_id != local_session_id
-            );
-            if session_id != local_session_id {
-                return;
-            }
+        if !self.is_own_session_id(session_id) {
+            trace!("OSCUnlock ignored: session id mismatch");
+            return;
         }
 
         self.shell_state.osc_lock = false;
@@ -2253,5 +2225,117 @@ mod tests {
 
         assert_eq!(term.history_size(), 15);
         assert_eq!(term.grid.cursor.point, Point::new(Line(4), Column(0)));
+    }
+
+    #[derive(Clone, Default)]
+    struct CountingListener(std::rc::Rc<std::cell::Cell<usize>>);
+
+    impl EventListener for CountingListener {
+        fn send_event(&self, _event: Event<'_>, _shell_state: &ShellState) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    const OWN_ID: &str = "test-session-123";
+
+    fn counting_term() -> (Term<CountingListener>, CountingListener) {
+        let listener = CountingListener::default();
+        (Term::new_test(SizeInfo::new(10, 80), listener.clone(), 100), listener)
+    }
+
+    fn feed<T: EventListener>(term: &mut Term<T>, bytes: &[u8]) {
+        let mut parser = ansi::Processor::new();
+        for byte in bytes {
+            parser.advance(term, *byte);
+        }
+    }
+
+    fn osc(body: &str) -> Vec<u8> {
+        format!("\x1b]697;{body}\x07").into_bytes()
+    }
+
+    #[test]
+    fn forged_new_cmd_flood_sends_no_events() {
+        let (mut term, events) = counting_term();
+        for _ in 0..100 {
+            feed(&mut term, &osc("NewCmd"));
+            feed(&mut term, &osc("NewCmd="));
+            feed(&mut term, &osc("NewCmd=not-this-session"));
+        }
+        assert_eq!(events.0.get(), 0);
+        assert_eq!(term.shell_state.cmd_cursor, None);
+    }
+
+    #[test]
+    fn own_new_cmd_is_accepted() {
+        let (mut term, events) = counting_term();
+        feed(&mut term, &osc(&format!("NewCmd={OWN_ID}")));
+        assert_eq!(events.0.get(), 1);
+        assert!(term.shell_state.cmd_cursor.is_some());
+    }
+
+    #[test]
+    fn locked_state_ignores_every_shellcue_handler() {
+        let (mut term, events) = counting_term();
+        feed(&mut term, &osc(&format!("OSCLock={OWN_ID}")));
+        assert!(term.shell_state.osc_lock);
+
+        for body in [
+            format!("NewCmd={OWN_ID}"),
+            "StartPrompt".into(),
+            "EndPrompt".into(),
+            "PreExec".into(),
+            "Dir=/".into(),
+            "ShellPath=/bin/forged".into(),
+            "ExitCode=3".into(),
+            "Shell=forged".into(),
+            "ZshAutosuggestionColor=fg=1".into(),
+            "FigAutosuggestionColor=fg=1".into(),
+            "TTY=/dev/forged".into(),
+            "PID=42".into(),
+            "User=forged".into(),
+            "OSCUnlock=not-this-session".into(),
+            "OSCUnlock=".into(),
+        ] {
+            feed(&mut term, &osc(&body));
+        }
+
+        let state = &term.shell_state;
+        assert_eq!(events.0.get(), 0);
+        assert!(state.osc_lock);
+        assert!(!state.preexec);
+        assert!(!state.has_seen_prompt);
+        assert_eq!(state.cmd_cursor, None);
+        assert!(state.command_info.is_none());
+        assert!(state.zsh_autosuggestion_color.is_none());
+        assert!(state.fig_autosuggestion_color.is_none());
+        let context = &state.local_context;
+        assert!(context.current_working_directory.is_none());
+        assert!(context.shell_path.is_none());
+        assert!(context.shell.is_none());
+        assert!(context.tty.is_none());
+        assert!(context.pid.is_none());
+        assert!(context.username.is_none());
+
+        feed(&mut term, &osc(&format!("OSCUnlock={OWN_ID}")));
+        feed(&mut term, &osc("PreExec"));
+        assert!(!term.shell_state.osc_lock);
+        assert!(term.shell_state.preexec);
+        assert_eq!(events.0.get(), 1);
+    }
+
+    #[test]
+    fn forged_lock_id_is_ignored() {
+        let (mut term, _events) = counting_term();
+        feed(&mut term, &osc("OSCLock=not-this-session"));
+        assert!(!term.shell_state.osc_lock);
+    }
+
+    #[test]
+    fn log_osc_is_ignored() {
+        let (mut term, events) = counting_term();
+        feed(&mut term, &osc("Log=trace"));
+        assert_eq!(events.0.get(), 0);
+        assert!(!format!("{:?}", term.shell_state).contains("trace"));
     }
 }

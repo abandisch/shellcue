@@ -39,7 +39,7 @@ macro_rules! utf8_dir {
 pub enum DirectoryError {
     #[error("home directory not found")]
     NoHomeDirectory,
-    #[error("runtime directory not found: neither XDG_RUNTIME_DIR nor TMPDIR were found")]
+    #[error("runtime directory not found: neither XDG_RUNTIME_DIR nor a home directory were found")]
     NoRuntimeDirectory,
     #[error("non absolute path: {0:?}")]
     NonAbsolutePath(PathBuf),
@@ -163,22 +163,28 @@ fn macos_tempdir() -> Result<PathBuf> {
 /// Runtime dir is used for runtime data that should not be persisted for a long time, e.g. socket
 /// files and logs
 ///
-/// The XDG_RUNTIME_DIR is set by systemd <https://www.freedesktop.org/software/systemd/man/latest/file-hierarchy.html#/run/user/>,
-/// if this is not set such as on macOS it will fallback to TMPDIR which is secure on macOS
+/// - Linux: `$XDG_RUNTIME_DIR` (set by systemd <https://www.freedesktop.org/software/systemd/man/latest/file-hierarchy.html#/run/user/>),
+///   else `shellcue-run` in `$XDG_CACHE_HOME` or `$HOME/.cache`; never a directory shared with other users
+/// - MacOS: `$TMPDIR`, else the per-user temporary directory
 pub fn runtime_dir() -> Result<PathBuf> {
-    let mut dir = dirs::runtime_dir();
-    dir = dir.or_else(|| std::env::var_os("TMPDIR").map(PathBuf::from));
-
     cfg_if::cfg_if! {
         if #[cfg(target_os = "macos")] {
-            let macos_tempdir = macos_tempdir()?;
-            dir = dir.or(Some(macos_tempdir));
+            match std::env::var_os("TMPDIR").map(PathBuf::from).filter(|dir| dir.is_absolute()) {
+                Some(dir) => Ok(dir),
+                None => macos_tempdir(),
+            }
         } else {
-            dir = dir.or_else(|| Some(std::env::temp_dir()));
+            runtime_dir_from(dirs::runtime_dir(), dirs::cache_dir())
         }
     }
+}
 
-    dir.ok_or(DirectoryError::NoRuntimeDirectory)
+/// Another user cannot create the fallback first: it lies in the user's own cache directory.
+#[cfg(not(target_os = "macos"))]
+fn runtime_dir_from(xdg_runtime_dir: Option<PathBuf>, cache_dir: Option<PathBuf>) -> Result<PathBuf> {
+    xdg_runtime_dir
+        .or_else(|| cache_dir.map(|dir| dir.join("shellcue-run")))
+        .ok_or(DirectoryError::NoRuntimeDirectory)
 }
 
 /// The sockets directory of the local ShellCue installation
@@ -357,6 +363,21 @@ mod linux_tests {
         assert_eq!(sockets_dir().unwrap().file_name().unwrap(), "shellcue");
         assert_eq!(fig_data_dir().unwrap().file_name().unwrap(), "shellcue");
         assert_eq!(backups_dir().unwrap().file_name().unwrap(), ".shellcue.dotfiles.bak");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn runtime_dir_never_falls_back_to_a_shared_directory() {
+        let cache = PathBuf::from("/home/user/.cache");
+        assert_eq!(
+            runtime_dir_from(Some("/run/user/1000".into()), Some(cache.clone())).unwrap(),
+            PathBuf::from("/run/user/1000")
+        );
+        assert_eq!(
+            runtime_dir_from(None, Some(cache)).unwrap(),
+            PathBuf::from("/home/user/.cache/shellcue-run")
+        );
+        assert!(runtime_dir_from(None, None).is_err());
     }
 }
 

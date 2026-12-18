@@ -15,10 +15,9 @@ message ClientOriginatedMessage {
     UpdateApplicationPropertiesRequest update_application_properties_request = 111;
     GetLocalStateRequest get_local_state_request = 128;
     RunProcessRequest run_process_request = 130;
-    HistoryQueryRequest history_query_request = 140;
   }
 
-  reserved 105, 106, 109, 112, 115, 117, 118, 119, 120, 127, 129, 132, 133, 134, 135, 136, 137, 138, 139, 141, 142, 143, 144, 145, 146, 149, 150, 151, 152, 155, 156;
+  reserved 105, 106, 109, 112, 115, 117, 118, 119, 120, 127, 129, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 149, 150, 151, 152, 155, 156;
 }
 
 message ServerOriginatedMessage {
@@ -33,12 +32,11 @@ message ServerOriginatedMessage {
     GetSettingsPropertyResponse get_settings_property_response = 104;
     GetLocalStateResponse get_local_state_response = 110;
     RunProcessResponse run_process_response = 111;
-    HistoryQueryResponse history_query_response = 115;
 
     Notification notification = 1000;
   }
 
-  reserved 103, 105, 113, 114, 116, 117, 118, 119, 120, 122, 123, 124, 125, 155;
+  reserved 103, 105, 113, 114, 115, 116, 117, 118, 119, 120, 122, 123, 124, 125, 155;
 }
 
 // Basic types
@@ -260,16 +258,6 @@ enum InputMethodState {
   INPUT_METHOD_STATE_UNKNOWN = 3;
 }
 
-/// History
-
-message HistoryQueryRequest {
-  reserved 1, 2;
-}
-
-message HistoryQueryResponse {
-  string json_array = 1;
-}
-
 /// Notifications
 
 message NotificationRequest {
@@ -286,11 +274,10 @@ enum NotificationType {
   NOTIFICATION_TYPE_NOTIFY_ON_PROCESS_CHANGED = 5;
   NOTIFICATION_TYPE_NOTIFY_ON_KEYBINDING_PRESSED = 6;
   NOTIFICATION_TYPE_NOTIFY_ON_FOCUS_CHANGED = 7;
-  NOTIFICATION_TYPE_NOTIFY_ON_HISTORY_UPDATED = 8;
   NOTIFICATION_TYPE_NOTIFY_ON_LOCAL_STATE_CHANGED = 10;
   NOTIFICATION_TYPE_NOTIFY_ON_EVENT = 11;
 
-  reserved 9, 12;
+  reserved 8, 9, 12;
 }
 
 message Notification {
@@ -304,13 +291,11 @@ message Notification {
     KeybindingPressedNotification keybinding_pressed_notification = 6;
     WindowFocusChangedNotification window_focus_changed_notification = 7;
     // Unimplemented
-    HistoryUpdatedNotification history_updated_notification = 8;
-    // Unimplemented
     LocalStateChangedNotification local_state_changed_notification = 10;
     EventNotification event_notification = 11;
   }
 
-  reserved 12;
+  reserved 8, 12;
 }
 
 message EditBufferChangedNotification {
@@ -349,19 +334,6 @@ message KeybindingPressedNotification {
 
 message WindowFocusChangedNotification {
   optional Window window = 1;
-}
-
-message HistoryUpdatedNotification {
-  optional string command = 1;
-  // the name of the process
-  optional string process_name = 2;
-  // the directory where the user ran the command
-  optional string current_working_directory = 3;
-  // the value of $TERM_SESSION_ID
-  optional string session_id = 4;
-  optional string hostname = 5;
-  // the exit code of the command
-  optional int32 exit_code = 6;
 }
 
 message LocalStateChangedNotification {

@@ -266,7 +266,7 @@ export const walkSubcommand = <
         return { type };
     }
   } catch (err) {
-    logger.warn(err);
+    logger.warn((err as Error)?.name);
     return { type: TokenType.None };
   }
 };

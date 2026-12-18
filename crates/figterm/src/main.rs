@@ -1,6 +1,5 @@
 pub mod cli;
 mod event_handler;
-pub mod history;
 pub mod input;
 pub mod interceptor;
 pub mod ipc;
@@ -151,6 +150,16 @@ pub enum MainLoopEvent {
     UnsetCsiU,
 }
 
+/// The only shell variables the popup gets; specs read `HOME` (ssh, wd, ...), plus `PATH`, `PWD`.
+const POPUP_ENVIRONMENT_VARIABLES: &[&str] = &["HOME", "PATH", "PWD"];
+
+fn popup_environment_variables(vars: &[EnvironmentVariable]) -> Vec<EnvironmentVariable> {
+    vars.iter()
+        .filter(|var| POPUP_ENVIRONMENT_VARIABLES.contains(&var.key.as_str()))
+        .cloned()
+        .collect()
+}
+
 fn shell_state_to_context(shell_state: &ShellState) -> local::ShellContext {
     let terminal = FigTerminal::parent_terminal(&Context::new()).map(|s| s.to_string());
 
@@ -175,7 +184,7 @@ fn shell_state_to_context(shell_state: &ShellState) -> local::ShellContext {
             .username
             .as_deref()
             .and_then(|username| HOSTNAME.as_deref().map(|hostname| format!("{username}@{hostname}"))),
-        environment_variables: SHELL_ENVIRONMENT_VARIABLES.lock().unwrap().clone(),
+        environment_variables: popup_environment_variables(&SHELL_ENVIRONMENT_VARIABLES.lock().unwrap()),
         qterm_version: Some(env!("CARGO_PKG_VERSION").into()),
         preexec: Some(shell_state.preexec),
         osc_lock: Some(shell_state.osc_lock),
@@ -248,9 +257,7 @@ where
     match term.get_current_buffer() {
         Some(edit_buffer) => {
             if let Some(cursor_idx) = edit_buffer.cursor_idx.and_then(|i| i.try_into().ok()) {
-                debug!("edit_buffer: {edit_buffer:?}");
-                trace!("buffer bytes: {:02X?}", edit_buffer.buffer.as_bytes());
-                trace!("buffer chars: {:?}", edit_buffer.buffer.chars().collect::<Vec<_>>());
+                debug!(len = edit_buffer.buffer.len(), "edit_buffer");
 
                 let context = shell_state_to_context(term.shell_state());
 
@@ -258,7 +265,7 @@ where
                     new_edit_buffer_hook(Some(context), edit_buffer.buffer, cursor_idx, 0, cursor_coordinates);
                 let message = hook_to_message(edit_buffer_hook);
 
-                trace!("Sending: {message:?}");
+                trace!("Sending edit buffer hook");
 
                 sender.send_async(message).await?;
             }
@@ -433,8 +440,6 @@ fn figterm_main(command: Option<&[String]>) -> Result<()> {
 
         let (main_loop_tx, main_loop_rx) = flume::bounded::<MainLoopEvent>(16);
 
-        let history_sender = history::spawn_history_task().await;
-
         // Spawn thread to handle figterm ipc
         let incoming_receiver = spawn_figterm_ipc(&session_id).await?;
 
@@ -449,7 +454,7 @@ fn figterm_main(command: Option<&[String]>) -> Result<()> {
 
         let mut processor = Processor::new();
         let size = SizeInfo::new(pty_size.rows as usize, pty_size.cols as usize);
-        let event_sender = EventHandler::new(remote_sender.clone(), history_sender, main_loop_tx.clone());
+        let event_sender = EventHandler::new(remote_sender.clone(), main_loop_tx.clone());
         let mut term = alacritty_terminal::Term::new(size, event_sender, 1, session_id.clone());
 
         let mut write_buffer: Vec<u8> = vec![0; BUFFER_SIZE];
@@ -486,7 +491,7 @@ fn figterm_main(command: Option<&[String]>) -> Result<()> {
                 trace!("Has seen prompt and first time");
                 let initial_command = env::var("SHELLCUE_START_TEXT").ok().filter(|s| !s.is_empty());
                 if let Some(mut initial_command) = initial_command {
-                    debug!("Sending initial text: {initial_command}");
+                    debug!(len = initial_command.len(), "Sending initial text");
                     initial_command.push('\n');
                     if let Err(err) = master.write_all(initial_command.as_bytes()).await {
                         error!("Failed to write initial command: {err}");
@@ -560,7 +565,7 @@ fn figterm_main(command: Option<&[String]>) -> Result<()> {
                                         // Do not do most stuff during not preexec since that means a command is running
                                         let preexec = term.shell_state().preexec;
 
-                                        debug!(?event, ?raw, %preexec,  "Got key event");
+                                        debug!(%preexec, "Got key event");
 
                                         // if we are in CSI u mode we try to encode first, otherwise we try to send the raw bytes first
                                         let raw = if csi_u_set {
@@ -694,7 +699,7 @@ fn figterm_main(command: Option<&[String]>) -> Result<()> {
                 msg = remote_receiver.recv_async() => {
                     match msg {
                         Ok(message) => {
-                            trace!("Received message from socket: {message:?}");
+                            trace!("Received message from socket");
                             process_remote_message(
                                 message,
                                 main_loop_tx.clone(),
@@ -713,7 +718,7 @@ fn figterm_main(command: Option<&[String]>) -> Result<()> {
                 msg = incoming_receiver.recv_async() => {
                     match msg {
                         Ok((message, sender)) => {
-                            debug!("Received message from shellcue-term listener: {message:?}");
+                            debug!("Received message from shellcue-term listener");
                             process_figterm_message(
                                 message,
                                 main_loop_tx.clone(),
@@ -774,6 +779,10 @@ fn main() {
     if !state::get_bool_or("shellcue-term.enabled", true) {
         println!("[NOTE] shellcue-term is disabled. Autocomplete will not work.");
         logger::stdio_debug_log("shellcue-term is disabled. `shellcue-term.enabled` == false");
+        #[cfg(unix)]
+        if let Err(err) = launch_shell(command) {
+            logger::stdio_debug_log(err.to_string());
+        }
         return;
     }
 
@@ -799,6 +808,40 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popup_gets_only_allow_listed_environment_variables() {
+        let var = |key: &str| EnvironmentVariable {
+            key: key.into(),
+            value: Some("value".into()),
+        };
+        let shell_env = vec![
+            var("PATH"),
+            var("HOME"),
+            var("GITHUB_TOKEN"),
+            var("AWS_SECRET_ACCESS_KEY"),
+            var("OPENAI_API_KEY"),
+            var("PWD"),
+            var("SSH_AUTH_SOCK"),
+        ];
+
+        let kept: Vec<String> = popup_environment_variables(&shell_env)
+            .into_iter()
+            .map(|var| var.key)
+            .collect();
+
+        assert_eq!(kept, vec!["PATH".to_owned(), "HOME".to_owned(), "PWD".to_owned()]);
+    }
+
+    #[test]
+    fn popup_allow_list_has_no_secret_like_names() {
+        for name in POPUP_ENVIRONMENT_VARIABLES {
+            let name = name.to_ascii_lowercase();
+            for pattern in ["token", "secret", "key", "pass", "auth", "cred"] {
+                assert!(!name.contains(pattern), "{name} looks secret");
+            }
+        }
+    }
 
     #[test]
     fn autocomplete_enabled_test() {

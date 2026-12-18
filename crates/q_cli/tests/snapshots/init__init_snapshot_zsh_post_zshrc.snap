@@ -21,8 +21,9 @@ if [[ -z "${SHELLCUE_SHELL:-}" ]]; then
   SHELLCUE_SHELL=$(shellcue _ get-shell)
 fi
 
-# shellcheck disable=SC2059
-function shellcue_osc { printf "\033]697;$1\007" "${@:2}"; }
+# Control characters are stripped from values so a name can never end the sequence.
+# shellcheck disable=SC2059,SC2296,SC2299
+function shellcue_osc { printf "\033]697;$1\007" "${(@)${@:2}//[[:cntrl:]]/}"; }
 
 SHELLCUE_HAS_SET_PROMPT=0
 
@@ -75,8 +76,9 @@ shellcue_preexec() {
 
   SHELLCUE_HAS_SET_PROMPT=0
 
-  shellcue_osc "OSCLock=%s" "${SHELLCUE_TERM_SESSION_ID}"
+  # PreExec must precede the lock: a locked terminal ignores it.
   shellcue_osc PreExec
+  shellcue_osc "OSCLock=%s" "${SHELLCUE_TERM_SESSION_ID}"
 }
 
 shellcue_precmd() {
@@ -84,22 +86,23 @@ shellcue_precmd() {
 
   shellcue_reset_hooks
 
+  if [ "$SHELLCUE_HAS_SET_PROMPT" -eq 1 ]; then
+    # ^C pressed while entering command, call preexec manually to clear ShellCue prompts.
+    # Runs before the unlock below, as preexec locks.
+    shellcue_preexec
+  fi
+
   shellcue_osc "OSCUnlock=%s" "${SHELLCUE_TERM_SESSION_ID}"
-  shellcue_osc "Dir=%s" "$PWD"
+  # Stripping a control character from a directory could name another one, so none is sent.
+  [[ "$PWD" == *[[:cntrl:]]* ]] || shellcue_osc "Dir=%s" "$PWD"
   shellcue_osc "Shell=zsh"
   shellcue_osc "ShellPath=%s" "${SHELLCUE_SHELL:-$SHELL}"
   shellcue_osc "PID=%d" "$$"
   shellcue_osc "ExitCode=%s" "${LAST_STATUS}"
   shellcue_osc "TTY=%s" "${TTY}"
-  shellcue_osc "Log=%s" "${SHELLCUE_LOG_LEVEL}"
   shellcue_osc "ZshAutosuggestionColor=%s" "${ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE}"
   shellcue_osc "FigAutosuggestionColor=%s" "${SHELLCUE_AUTOSUGGEST_HIGHLIGHT_STYLE}"
   shellcue_osc "User=%s" "${USER:-root}"
-
-  if [ "$SHELLCUE_HAS_SET_PROMPT" -eq 1 ]; then
-    # ^C pressed while entering command, call preexec manually to clear ShellCue prompts.
-    shellcue_preexec
-  fi
 
   START_PROMPT=$'\033]697;StartPrompt\007'
   END_PROMPT=$'\033]697;EndPrompt\007'

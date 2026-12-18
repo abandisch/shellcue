@@ -11,6 +11,7 @@ use fig_proto::local::{
     LogLevelCommand,
     LogLevelResponse,
     QuitCommand,
+    ShellContext,
 };
 use fig_remote_ipc::figterm::FigtermState;
 use tao::event_loop::ControlFlow;
@@ -70,16 +71,14 @@ pub async fn quit(_: QuitCommand, proxy: &EventLoopProxy) -> LocalResult {
 }
 
 pub async fn diagnostic(_: DiagnosticsCommand, figterm_state: &FigtermState) -> LocalResult {
-    let (edit_buffer_string, edit_buffer_cursor, shell_context, intercept_enabled, intercept_global_enabled) = {
+    let (shell_context, intercept_enabled, intercept_global_enabled) = {
         match figterm_state.most_recent() {
             Some(session) => (
-                Some(session.edit_buffer.text.clone()),
-                Some(session.edit_buffer.cursor),
-                session.context.clone(),
+                session.context.clone().map(ShellContext::for_diagnostics),
                 Some(session.intercept.into()),
                 Some(session.intercept_global.into()),
             ),
-            None => (None, None, None, None, None),
+            None => (None, None, None),
         }
     };
 
@@ -96,8 +95,6 @@ pub async fn diagnostic(_: DiagnosticsCommand, figterm_state: &FigtermState) -> 
             "false".into()
         },
 
-        edit_buffer_string,
-        edit_buffer_cursor,
         shell_context,
         intercept_enabled,
         intercept_global_enabled,
@@ -144,7 +141,23 @@ pub async fn prompt_for_accessibility_permission() -> LocalResult {
     }
 }
 
+/// Levels the log can be switched to over the socket; finer levels and per-target filters are refused.
+const SETTABLE_LOG_LEVELS: [&str; 4] = ["error", "warn", "info", "debug"];
+
+fn settable_log_level(level: &str) -> bool {
+    SETTABLE_LOG_LEVELS.contains(&level.to_ascii_lowercase().as_str())
+}
+
 pub fn log_level(LogLevelCommand { level }: LogLevelCommand) -> LocalResult {
+    if !settable_log_level(&level) {
+        return Err(LocalResponse::Error {
+            code: None,
+            message: Some(format!(
+                "Refused log level {level:?}: only error, warn, info or debug can be set"
+            )),
+        });
+    }
+
     let old_level = fig_log::set_log_level(level).map_err(|err| LocalResponse::Error {
         code: None,
         message: Some(format!("Error setting log level: {err}")),
@@ -198,6 +211,21 @@ pub async fn connect_to_ibus(proxy: EventLoopProxy, platform_state: &PlatformSta
                 code: None,
                 message: Some("Connecting to IBus is only supported on Linux".to_owned()),
             })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_level_refuses_trace_and_filters() {
+        for level in ["error", "Warn", "info", "DEBUG"] {
+            assert!(settable_log_level(level), "{level}");
+        }
+        for level in ["trace", "TRACE", "fig_desktop=trace", "debug,fig_remote_ipc=trace", ""] {
+            assert!(!settable_log_level(level), "{level}");
         }
     }
 }

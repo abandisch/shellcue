@@ -82,7 +82,10 @@ export async function getScriptSuggestions(
         : { ...item, type: item.type || "arg" },
     );
   } catch (e) {
-    logger.error("we had an error with the script generator", e);
+    logger.error(
+      "we had an error with the script generator",
+      (e as Error)?.name,
+    );
     return [];
   }
 }

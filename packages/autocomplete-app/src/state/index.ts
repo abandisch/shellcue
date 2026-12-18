@@ -16,7 +16,6 @@ import {
   SettingsMap,
 } from "@shellcue/api-bindings-wrappers";
 import { type Types } from "@shellcue/api-bindings";
-import { detailedDiff } from "deep-object-diff";
 import { FigState, initialFigState } from "../fig/hooks";
 import { AutocompleteState, NamedSetState, Visibility } from "./types";
 
@@ -29,7 +28,7 @@ import {
 
 import { GeneratorState } from "../generators/helpers";
 
-import { getFullHistorySuggestions } from "../history";
+import { effectiveHistoryMode, getFullHistorySuggestions } from "../history";
 import { createGeneratorState } from "./generators";
 import { createInsertionState } from "./insertion";
 import { withoutUnsafeSuggestions } from "./shellText";
@@ -80,8 +79,8 @@ const getAliasMemoized = memoizeOne(
         try {
           const [key, ...value] = a.split("=");
           acc[key] = value.join("=").replace(/^'/, "").replace(/'$/, "");
-        } catch (err) {
-          logger.error(`Error parsing alias: ${a}`, err);
+        } catch (_err) {
+          logger.error("Error parsing alias");
         }
         return acc;
       }, {} as AliasMap);
@@ -116,7 +115,10 @@ const computeSuggestions = (
   );
 
   let suggestions = specSuggestions;
-  const historyMode = settings[SETTINGS.HISTORY_MODE] as string;
+  const historyMode = effectiveHistoryMode(
+    settings[SETTINGS.HISTORY_MODE],
+    state.historyModeEnabled,
+  );
   if (historyMode === "show") {
     const existingNames = new Set();
     suggestions.forEach((suggestion) => {
@@ -148,8 +150,6 @@ const computeSuggestions = (
       ),
     }));
   } else if (historyMode === "history_only") {
-    suggestions = historySuggestions;
-  } else if (state.historyModeEnabled) {
     suggestions = historySuggestions;
   }
 
@@ -191,13 +191,6 @@ const updateSuggestions =
         const update = typeof partial === "function" ? partial(state) : partial;
         const updatedState = { ...state, ...update };
 
-        if (logger.getLevel() <= logger.levels.DEBUG) {
-          logger.debug({ diff: detailedDiff(state, updatedState) });
-        }
-
-        logger.debug({ state, updatedState });
-        logger.info({ tokens: updatedState.command?.tokens });
-
         const suggestionsMayChange =
           !fieldsAreEqual(updatedState, state, [
             "command",
@@ -225,7 +218,9 @@ const updateSuggestions =
         // suggestions might change.
         const { settings } = state;
         const suggestions = computeSuggestions(updatedState, settings);
-        logger.info("Recomputed suggestions", { suggestions });
+        logger.info("Recomputed suggestions", {
+          count: suggestions.length,
+        });
 
         // If old state is visible, and user has changed the selected item try to
         // keep the same item selected.
@@ -269,7 +264,7 @@ const log =
   (set, get, api) => {
     const namedSet: NamedSetState<T> = (name, partial, replace) => {
       console.groupCollapsed(`applying update: ${name}`);
-      logger.info({ name, partial, replace });
+      logger.info({ name, replace });
       set(partial, replace);
       console.groupEnd();
     };
@@ -300,8 +295,6 @@ export const useAutocompleteStore = createWithEqualityFn<AutocompleteState>(
               state.parserResult,
               ["currentArg", "completionObj"],
             );
-
-            console.log(parserResult);
 
             const newGeneratorStates =
               generatorState.triggerGenerators(parserResult);
@@ -486,14 +479,14 @@ export const useAutocompleteStore = createWithEqualityFn<AutocompleteState>(
                 cursorLocation,
               );
               return { figState, command };
-            } catch (err) {
-              return error(`Failed to get token array: ${err}`);
+            } catch (_err) {
+              return error("Failed to get token array");
             }
           }),
 
-        error: (error: string) =>
+        error: (_error: string) =>
           setNamed("error", (state) => {
-            logger.warn(error);
+            logger.warn("Could not parse the command line");
             return {
               ...initialState,
               figState: state.figState,

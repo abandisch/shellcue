@@ -38,7 +38,11 @@ where
         self.write_all(&encoded_message).await?;
         self.flush().await?;
 
-        trace!(?message, "Sent message");
+        trace!(
+            kind = std::any::type_name::<M>(),
+            len = encoded_message.len(),
+            "Sent message"
+        );
 
         Ok(())
     }

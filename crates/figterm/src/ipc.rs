@@ -20,14 +20,11 @@ use fig_proto::remote::{
     clientbound,
     hostbound,
 };
-use fig_util::{
-    PTY_BINARY_NAME,
-    directories,
-    gen_hex_string,
-};
+use fig_util::directories;
 use flume::{
     Receiver,
     Sender,
+    bounded,
     unbounded,
 };
 use tokio::io::AsyncWriteExt;
@@ -46,6 +43,9 @@ use tracing::{
 
 use crate::MainLoopEvent;
 
+/// Requests waiting from the terminal socket, and responses waiting for one client.
+const TERMINAL_SOCKET_QUEUE_LEN: usize = 64;
+
 async fn get_forwarded_stream()
 -> Result<(tokio::io::ReadHalf<tokio::net::UnixStream>, tokio::io::WriteHalf<tokio::net::UnixStream>)> {
     let socket = directories::local_remote_socket_path()?;
@@ -59,32 +59,22 @@ pub async fn spawn_figterm_ipc(
 ) -> Result<Receiver<(FigtermRequestMessage, Sender<FigtermResponseMessage>)>> {
     trace!("Spawning incoming receiver");
 
-    let (incoming_tx, incoming_rx) = unbounded();
+    let (incoming_tx, incoming_rx) = bounded(TERMINAL_SOCKET_QUEUE_LEN);
 
+    fig_ipc::prepare_socket_dir(&directories::sockets_dir()?)?;
     let socket_path = directories::figterm_socket_path(session_id)?;
-    if let Some(parent) = socket_path.parent() {
-        if let Err(err) = std::fs::create_dir_all(parent) {
-            error!(%err, "Failed to create {PTY_BINARY_NAME} socket directory");
-        }
-
-        #[cfg(unix)]
-        {
-            use std::fs::Permissions;
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(parent, Permissions::from_mode(0o700))?;
-        }
-    }
-
-    tokio::fs::remove_file(&socket_path).await.ok();
-    let socket_listener = tokio::net::UnixListener::bind(&socket_path)?;
+    let socket_listener = fig_ipc::bind_socket(&socket_path)?;
 
     tokio::spawn(async move {
         loop {
             if let Ok((stream, _)) = socket_listener.accept().await {
+                if fig_ipc::check_peer_or_unreadable(&stream).is_err() {
+                    continue;
+                }
                 let incoming_tx = incoming_tx.clone();
 
                 let (read_half, mut write_half) = tokio::io::split(stream);
-                let (response_tx, response_rx) = unbounded::<FigtermResponseMessage>();
+                let (response_tx, response_rx) = bounded::<FigtermResponseMessage>(TERMINAL_SOCKET_QUEUE_LEN);
 
                 tokio::spawn(async move {
                     let mut read_half = BufferedReader::new(read_half);
@@ -153,7 +143,6 @@ pub async fn spawn_remote_ipc(
     tokio::spawn(async move {
         let mut interval = interval(Duration::from_secs(5));
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        let secret = gen_hex_string();
 
         loop {
             interval.tick().await;
@@ -176,7 +165,6 @@ pub async fn spawn_remote_ipc(
                         packet: Some(hostbound::Packet::Handshake(Handshake {
                             id: session_id.clone(),
                             parent_id: None,
-                            secret: secret.clone(),
                         })),
                     })
                     .await
@@ -207,31 +195,33 @@ pub async fn spawn_remote_ipc(
                     let main_loop_sender = main_loop_sender.clone();
                     let outgoing_task = tokio::spawn(async move {
                         while let Ok(message) = outgoing_rx.recv_async().await {
-                            trace!(?message, "Sending remote message");
+                            trace!("Sending remote message");
                             match writer.send_message(message).await {
                                 Ok(()) => {
                                     if let Err(err) = writer.flush().await {
                                         error!(%err, "Failed to flush socket");
                                         main_loop_sender
-                                            .send(MainLoopEvent::Insert {
+                                            .send_async(MainLoopEvent::Insert {
                                                 insert: Vec::new(),
                                                 unlock: true,
                                                 bracketed: false,
                                                 execute: false,
                                             })
-                                            .unwrap();
+                                            .await
+                                            .ok();
                                     }
                                 }
                                 Err(err) => {
                                     error!(%err, "Failed to send message");
                                     main_loop_sender
-                                        .send(MainLoopEvent::Insert {
+                                        .send_async(MainLoopEvent::Insert {
                                             insert: Vec::new(),
                                             unlock: true,
                                             bracketed: false,
                                             execute: false,
                                         })
-                                        .unwrap();
+                                        .await
+                                        .ok();
                                     let _ = writer.shutdown().await;
                                     break;
                                 }
@@ -247,7 +237,7 @@ pub async fn spawn_remote_ipc(
                             error!("failed receiving message from host: {err}");
                             None
                         }) {
-                            trace!(?message, "Received remote message");
+                            trace!("Received remote message");
                             if let Err(err) = incoming_tx.send(message) {
                                 error!("no more listeners for incoming messages: {err}");
                                 break;

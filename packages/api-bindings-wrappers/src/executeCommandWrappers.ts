@@ -67,7 +67,8 @@ export const executeLoginShell = async ({
   });
 
   try {
-    logger.info(`About to run login shell command '${command}'`, {
+    // The command and its output (zsh history, file names) are never logged.
+    logger.info("About to run login shell command", {
       separateProcess: Boolean(window.f.Process),
       shell: exe,
     });
@@ -77,7 +78,7 @@ export const executeLoginShell = async ({
       process.then((output) => {
         if (output.exitCode !== 0) {
           logger.warn(
-            `Command ${command} exited with exit code ${output.exitCode}: ${output.stderr}`,
+            `Login shell command exited with exit code ${output.exitCode}`,
           );
         }
         return cleanOutput(output.stdout);
@@ -87,13 +88,13 @@ export const executeLoginShell = async ({
       result.lastIndexOf(DONE_SOURCING_OSC) + DONE_SOURCING_OSC.length;
     const trimmed = result.slice(idx);
     const end = performance.now();
-    logger.info(`Result of login shell command '${command}'`, {
-      result: trimmed,
+    logger.info("Ran login shell command", {
+      resultLength: trimmed.length,
       time: end - start,
     });
     return trimmed;
   } catch (err) {
-    logger.error(`Error running login shell command '${command}'`, { err });
+    logger.error("Error running login shell command");
     throw err;
   }
 };

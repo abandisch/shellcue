@@ -45,7 +45,7 @@ export const createGeneratorState = (
       // Double check to make sure we don't update if things are stale
       const index = generatorStates.findIndex((s) => s === generatorState);
       if (index === -1) {
-        logger.info("stale update", { generatorStates, generatorState });
+        logger.info("stale update");
         return { generatorStates };
       }
 
@@ -57,7 +57,8 @@ export const createGeneratorState = (
         ...getUpdate(),
       });
       logger.info("updating generator", {
-        generatorState: generatorStates[index],
+        loading: generatorStates[index].loading,
+        resultCount: generatorStates[index].result.length,
       });
       return { generatorStates };
     });
@@ -81,7 +82,7 @@ export const createGeneratorState = (
   }
 
   const triggerGenerator = (currentState: GeneratorState) => {
-    logger.info("Triggering generator", { currentState });
+    logger.info("Triggering generator");
     const { generator, context } = currentState;
     let request: Promise<Fig.Suggestion[]>;
 

@@ -6,6 +6,10 @@ use std::path::{
     Path,
     PathBuf,
 };
+use std::process::{
+    Output,
+    Stdio,
+};
 use std::time::SystemTime;
 
 use alacritty_terminal::Term;
@@ -36,6 +40,10 @@ use fig_proto::remote::{
 };
 use fig_util::env_var::PROCESS_LAUNCHED_BY_SHELLCUE;
 use flume::Sender;
+use tokio::io::{
+    AsyncRead,
+    AsyncReadExt,
+};
 use tokio::process::Command;
 use tracing::{
     debug,
@@ -60,12 +68,12 @@ use crate::{
 fn working_directory(path: Option<&str>, shell_state: &ShellState) -> PathBuf {
     let map_dir = |path: PathBuf| match path.canonicalize() {
         Ok(path) if path.is_dir() => Some(path),
-        Ok(path) => {
-            warn!(?path, "not a directory");
+        Ok(_) => {
+            warn!("not a directory");
             None
         },
         Err(err) => {
-            warn!(?path, %err, "failed to canonicalize path");
+            warn!(%err, "failed to canonicalize path");
             None
         },
     };
@@ -231,6 +239,36 @@ fn buffer_correction(buffer: &str, insertion_buffer: &str) -> String {
     }
 }
 
+/// The shell hook's context update and `shellcue doctor`'s check; typing and key interception
+/// come only from the app.
+fn accepted_on_terminal_socket(request: &FigtermRequest) -> bool {
+    matches!(
+        request,
+        FigtermRequest::UpdateShellContext(_) | FigtermRequest::Diagnostics(_)
+    )
+}
+
+/// Most bytes kept of a spec program's stdout, and of its stderr; the rest is read and dropped.
+const RUN_PROCESS_OUTPUT_LIMIT: u64 = 2 * 1024 * 1024;
+
+async fn read_capped(pipe: Option<impl AsyncRead + Unpin>) -> std::io::Result<Vec<u8>> {
+    let mut output = Vec::new();
+    if let Some(mut pipe) = pipe {
+        (&mut pipe).take(RUN_PROCESS_OUTPUT_LIMIT).read_to_end(&mut output).await?;
+        tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await?;
+    }
+    Ok(output)
+}
+
+async fn capped_output(mut cmd: Command) -> std::io::Result<Output> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (stdout, stderr, status) = tokio::try_join!(read_capped(stdout), read_capped(stderr), child.wait())?;
+    Ok(Output { status, stdout, stderr })
+}
+
 /// Process the inner figterm request enum, shared between local and remote
 pub async fn process_figterm_request(
     figterm_request: FigtermRequest,
@@ -251,7 +289,7 @@ pub async fn process_figterm_request(
             let mut insertion_string = String::new();
             if let Some((buffer, Some(position))) = current_buffer {
                 if let Some(ref text_to_insert) = request.insertion {
-                    trace!(?buffer, ?position);
+                    trace!(buffer_len = buffer.len(), ?position);
 
                     // perform deletion
                     // if let Some(deletion) = command.deletion {
@@ -267,7 +305,7 @@ pub async fn process_figterm_request(
 
                     INSERTION_LOCKED_AT.write().unwrap().replace(SystemTime::now());
                     let expected = format!("{buffer}{text_to_insert}");
-                    trace!(?expected, "lock set, expected buffer");
+                    trace!(expected_len = expected.len(), "lock set, expected buffer");
                     *EXPECTED_BUFFER.lock().unwrap() = expected;
                 }
                 if let Some(ref insertion_buffer) = request.insertion_buffer {
@@ -321,15 +359,11 @@ pub async fn process_figterm_request(
                 }
             };
 
-            let (edit_buffer, cursor_position) = term.get_current_buffer().map_or((None, None), |buf| {
-                (Some(buf.buffer), buf.cursor_idx.and_then(|i| i.try_into().ok()))
-            });
-
             let response = FigtermResponse::Diagnostics(figterm::DiagnosticsResponse {
-                shell_context: Some(shell_state_to_context(term.shell_state())),
+                shell_context: Some(shell_state_to_context(term.shell_state()).for_diagnostics()),
                 zsh_autosuggestion_style: term.shell_state().zsh_autosuggestion_color.as_ref().map(map_style),
-                edit_buffer,
-                cursor_position,
+                edit_buffer: None,
+                cursor_position: None,
             });
 
             Ok(Some(response))
@@ -361,13 +395,16 @@ pub async fn process_figterm_message(
     key_interceptor: &mut KeyInterceptor,
 ) -> Result<()> {
     match figterm_request_message.request {
+        Some(request) if !accepted_on_terminal_socket(&request) => {
+            warn!("Refused a request that only the app may send to shellcue-term");
+        },
         Some(request) => {
             match process_figterm_request(request, main_loop_tx, term, pty_master, key_interceptor).await {
                 Ok(Some(response)) => {
                     let response_message = FigtermResponseMessage {
                         response: Some(response),
                     };
-                    if let Err(err) = response_tx.send_async(response_message).await {
+                    if let Err(err) = response_tx.try_send(response_message) {
                         error!(%err, "Failed sending request response");
                     }
                 },
@@ -510,7 +547,7 @@ pub async fn process_remote_message(
                         debug!("running command");
 
                         let timeout_duration = run_process_timeout(request.timeout.as_ref());
-                        let command_timeout = tokio::time::timeout(timeout_duration, cmd.output());
+                        let command_timeout = tokio::time::timeout(timeout_duration, capped_output(cmd));
 
                         let response = match command_timeout.await {
                             Ok(Ok(output)) => {
@@ -531,7 +568,6 @@ pub async fn process_remote_message(
                             Err(err) => {
                                 warn!(
                                     %err,
-                                    executable = request.executable,
                                     timeout_ms =% timeout_duration.as_millis(),
                                     "timed out running executable"
                                 );
@@ -548,7 +584,7 @@ pub async fn process_remote_message(
                         }
                     });
                 },
-                _ => warn!("unhandled request {request:?}"),
+                _ => warn!("unhandled request"),
             }
         },
         Some(clientbound::Packet::Ping(())) => {
@@ -560,7 +596,7 @@ pub async fn process_remote_message(
                 error!(%err, "Failed sending request response");
             }
         },
-        packet => warn!("unhandled packet {packet:?}"),
+        _ => warn!("unhandled packet"),
     };
 
     Ok(())
@@ -568,6 +604,8 @@ pub async fn process_remote_message(
 
 #[cfg(test)]
 mod tests {
+    use fig_proto::local;
+
     use super::*;
 
     #[tokio::test]
@@ -710,5 +748,61 @@ mod tests {
         assert_eq!(buffer_correction("a", "ab\n"), "");
         assert_eq!(buffer_correction("é", "日x"), "");
         assert_eq!(buffer_correction("ab", "xy"), "");
+    }
+
+    #[test]
+    fn terminal_socket_refuses_typing_and_interception() {
+        assert!(accepted_on_terminal_socket(&FigtermRequest::UpdateShellContext(
+            figterm::UpdateShellContextRequest::default()
+        )));
+        assert!(accepted_on_terminal_socket(&FigtermRequest::Diagnostics(
+            figterm::DiagnosticsRequest::default()
+        )));
+        for request in [
+            FigtermRequest::InsertText(figterm::InsertTextRequest::default()),
+            FigtermRequest::Intercept(figterm::InterceptRequest::default()),
+            FigtermRequest::InsertOnNewCmd(figterm::InsertOnNewCmdRequest::default()),
+            FigtermRequest::SetBuffer(figterm::SetBufferRequest::default()),
+        ] {
+            assert!(!accepted_on_terminal_socket(&request), "{request:?}");
+        }
+    }
+
+    #[test]
+    fn diagnostics_leave_out_environment_aliases_and_session_id() {
+        let context = local::ShellContext {
+            environment_variables: vec![local::EnvironmentVariable {
+                key: "TOKEN".into(),
+                value: Some("secret".into()),
+            }],
+            alias: Some("alias x=y".into()),
+            session_id: Some("0f9c2d6e-1a7b-4c3d-9e8f-5a6b7c8d9e0f".into()),
+            current_working_directory: Some("/home".into()),
+            ..Default::default()
+        }
+        .for_diagnostics();
+        assert!(context.environment_variables.is_empty());
+        assert_eq!(context.alias, None);
+        assert_eq!(context.session_id, None);
+        assert_eq!(context.current_working_directory.as_deref(), Some("/home"));
+    }
+
+    #[tokio::test]
+    async fn read_capped_keeps_only_the_limit() {
+        let limit = usize::try_from(RUN_PROCESS_OUTPUT_LIMIT).unwrap();
+        let input = vec![b'a'; limit + 10];
+        assert_eq!(read_capped(Some(&input[..])).await.unwrap().len(), limit);
+        assert_eq!(read_capped(Some(&b"short"[..])).await.unwrap(), b"short");
+        assert!(read_capped(None::<&[u8]>).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn capped_output_drains_long_output() {
+        let mut cmd = create_command("sh", "/", vec![]).unwrap();
+        cmd.args(["-c", "head -c 3000000 /dev/zero; echo done 1>&2; exit 3"]);
+        let output = capped_output(cmd).await.unwrap();
+        assert_eq!(output.stdout.len(), usize::try_from(RUN_PROCESS_OUTPUT_LIMIT).unwrap());
+        assert_eq!(output.stderr, b"done\n");
+        assert_eq!(output.status.code(), Some(3));
     }
 }

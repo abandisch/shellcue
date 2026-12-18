@@ -22,7 +22,6 @@ use fig_proto::local::{
 };
 use fig_remote_ipc::figterm::FigtermState;
 use fig_util::directories;
-use tokio::net::UnixListener;
 use tracing::{
     debug,
     error,
@@ -49,24 +48,12 @@ pub async fn start_local_ipc(
     proxy: EventLoopProxy,
 ) -> Result<()> {
     let socket_path = directories::desktop_socket_path()?;
-    if let Some(parent) = socket_path.parent() {
-        if !parent.exists() {
-            std::fs::create_dir_all(parent).context("Failed creating socket path")?;
-        }
-
-        #[cfg(unix)]
-        {
-            use std::fs::Permissions;
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(parent, Permissions::from_mode(0o700))?;
-        }
-    }
-
-    tokio::fs::remove_file(&socket_path).await.ok();
-
-    let listener = UnixListener::bind(&socket_path)?;
+    let listener = fig_ipc::bind_socket(&socket_path).context("Failed creating the desktop socket")?;
 
     while let Ok((stream, _)) = listener.accept().await {
+        if fig_ipc::check_desktop_peer(&stream).is_err() {
+            continue;
+        }
         tokio::spawn(handle_local_ipc(
             BufferedUnixStream::new(stream),
             platform_state.clone(),
@@ -92,7 +79,7 @@ async fn handle_local_ipc(
         }
         None
     }) {
-        trace!("Received local message: {message:?}");
+        trace!("Received local message");
         match message.r#type {
             Some(LocalMessageType::Command(command)) => {
                 let response = match command.command {
@@ -140,7 +127,7 @@ async fn handle_local_ipc(
                             | RunInstallScript(_)
                             | ResetCache(_)
                             | InputMethod(_) => {
-                                debug!(?command, "Unhandled command");
+                                debug!("Unhandled command");
                                 Err(LocalResponse::Error {
                                     code: None,
                                     message: Some("Unknown command".to_owned()),

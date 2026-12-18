@@ -38,16 +38,11 @@ export const withoutUnsafeSuggestions = (suggestions: Suggestion[]) =>
 
 const WORD_CHARS = "\\p{L}\\p{M}\\p{Nd}_@%+:,./\\-";
 const BARE_WORD = new RegExp(`^[${WORD_CHARS}][${WORD_CHARS}=]*$`, "u");
-const BARE_WORD_WITH_SPACES = new RegExp(
-  `^[ ${WORD_CHARS}][ ${WORD_CHARS}=]*$`,
-  "u",
-);
 
 const singleQuote = (text: string) => `'${text.replace(/'/g, "'\"'\"'")}'`;
 
 export const escapeInsertion = (str: string, isFolder: boolean): string => {
   if (!str || BARE_WORD.test(str)) return str;
-  if (BARE_WORD_WITH_SPACES.test(str)) return str.replace(/ /g, "\\ ");
   if (isFolder && str.endsWith("/")) {
     return `${singleQuote(str.slice(0, -1))}/`;
   }

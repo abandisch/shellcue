@@ -353,7 +353,6 @@ impl WebviewManager {
 
         self.event_loop.run(move |event, window_target, control_flow| {
             *control_flow = ControlFlow::Wait;
-            trace!(?event, "Main loop event");
 
             if let Ok(menu_event) = MenuEvent::receiver().try_recv() {
                 info!(?menu_event, "Menu Event");
@@ -415,7 +414,6 @@ impl WebviewManager {
                                 } else {
                                     trace!(
                                         window_id =% window_state.window_id,
-                                        ?window_event,
                                         "Ignoring event for disabled window"
                                     );
                                 }
@@ -423,7 +421,6 @@ impl WebviewManager {
                             None => {
                                 // TODO(grant): figure out how to handle this gracefully
                                 warn!("No window {window_id} available for event");
-                                trace!(?window_event, "Event");
                             },
                         },
                         Event::WindowEventAll { window_event } => {
@@ -440,7 +437,6 @@ impl WebviewManager {
                                 } else {
                                     trace!(
                                         window_id =% window_state.window_id,
-                                        ?window_event,
                                         "Ignoring event for disabled window"
                                     );
                                 }
@@ -533,7 +529,7 @@ impl WebviewManager {
                 #[cfg(target_os = "macos")]
                 WryEvent::Reopen { .. } => crate::setup::show(crate::setup::Trigger::Reopen, &proxy),
                 WryEvent::MainEventsCleared | WryEvent::NewEvents(StartCause::WaitCancelled { .. }) => {},
-                event => trace!(?event, "Unhandled event"),
+                _ => trace!("Unhandled event"),
             }
         });
     }

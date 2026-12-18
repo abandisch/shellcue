@@ -2,7 +2,6 @@ import * as EditBufferNotifications from "./editbuffer.js";
 import * as Event from "./event.js";
 import * as Fig from "@shellcue/proto/fig";
 import * as fs from "./filesystem.js";
-import * as History from "./history.js";
 import * as Internal from "./requests.js";
 import * as Keybindings from "./keybindings.js";
 import * as Process from "./process.js";
@@ -16,7 +15,6 @@ const lib = {
   EditBufferNotifications,
   Event,
   fs,
-  History,
   Internal,
   Keybindings,
   Process,
@@ -32,7 +30,6 @@ export {
   Event,
   Fig,
   fs,
-  History,
   Internal,
   Keybindings,
   Process,

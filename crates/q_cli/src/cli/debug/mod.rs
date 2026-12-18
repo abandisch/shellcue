@@ -164,6 +164,7 @@ pub enum DebugSubcommand {
     },
     /// Show debug logs
     Logs {
+        /// The app's log level: error, warn, info or debug (the default)
         #[arg(long)]
         level: Option<String>,
         files: Vec<String>,
@@ -600,38 +601,9 @@ impl DebugSubcommand {
 
                     let mut out = String::new();
 
-                    let edit_buffer = diagnostic.edit_buffer_string.as_deref().map(|s| {
-                        let mut s = s.to_owned();
-                        if let Some(index) = diagnostic.edit_buffer_cursor {
-                            s.insert_str(index as usize, &"│".magenta().to_string());
-                        }
-                        s = s.replace('\n', "\\n");
-                        s = s.replace('\t', "\\t");
-                        s = s.replace('\r', "\\r");
-                        s.trim().to_string()
-                    });
-
-                    writeln!(&mut out, "{}", "Edit Buffer".bold())?;
-                    writeln!(&mut out, "{}", "━".repeat(term_width))?;
-
-                    if diagnostic.shell_context.as_ref().is_some_and(|c| c.preexec()) {
-                        writeln!(&mut out, "{}", "<Running Process>".dim())?;
-                    } else {
-                        writeln!(&mut out, "{}", edit_buffer.unwrap_or_else(|| "None".into()))?;
-                    }
-
-                    writeln!(&mut out, "{}", "━".repeat(term_width))?;
-
-                    writeln!(&mut out)?;
-
                     if let Some(shell_context) = &diagnostic.shell_context {
                         writeln!(&mut out, "{}", "Shell Context".bold())?;
                         writeln!(&mut out, "{}", "━".repeat(term_width))?;
-                        writeln!(
-                            &mut out,
-                            "Session ID: {}",
-                            shell_context.session_id.as_deref().unwrap_or("None")
-                        )?;
                         writeln!(
                             &mut out,
                             "Process Name: {}",

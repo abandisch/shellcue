@@ -633,7 +633,7 @@ const generateSpecForState = async (
   isParsingHistory = false,
   localLogger: logger.Logger = logger,
 ): Promise<ArgumentParserState> => {
-  localLogger.debug("generateSpec", { state, tokenArray });
+  localLogger.debug("generateSpec", { tokenCount: tokenArray.length });
   const { completionObj } = state;
   const { generateSpec } = completionObj;
   if (!generateSpec) {
@@ -675,10 +675,8 @@ const generateSpecForState = async (
   } catch (err) {
     if (!(err instanceof ParsingHistoryError)) {
       localLogger.error(
-        `There was an error with spec (generator owner: ${
-          completionObj.name
-        }, tokens: ${tokenArray.join(", ")}) generateSpec function`,
-        err,
+        "There was an error with a spec's generateSpec function",
+        (err as Error)?.name,
       );
     }
   }
@@ -786,7 +784,7 @@ const parseArgumentsCached = async (
   const locations = specLocations || [
     await getSpecPath(tokenText[0], context.currentWorkingDirectory),
   ];
-  localLogger.debug({ locations });
+  localLogger.debug({ locationCount: locations.length });
 
   let cacheKey = "";
   for (let i = 0; i < locations.length; i += 1) {
@@ -818,11 +816,7 @@ const parseArgumentsCached = async (
     );
 
     if (!spec) {
-      const path =
-        specPath.type === SpecLocationSource.LOCAL ? specPath.path : "";
-      localLogger.warn(
-        `Failed to load spec ${specPath.name} from ${specPath.type} ${path}`,
-      );
+      localLogger.warn(`Failed to load a spec from ${specPath.type}`);
     } else {
       cacheKey = getCacheKey(tokenText, context, specPath);
       break;
@@ -919,7 +913,7 @@ const parseArgumentsCached = async (
     const lastState = state;
 
     state = updateState(state, token);
-    localLogger.debug("Parser state update", { state });
+    localLogger.debug("Parser state update");
 
     const { annotations } = state;
     const lastAnnotation = annotations[annotations.length - 1];
