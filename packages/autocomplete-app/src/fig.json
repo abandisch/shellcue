@@ -197,7 +197,7 @@
         "identifier": "toggleHistoryMode",
         "name": "Toggle history mode",
         "category": "General",
-        "description": "Toggle between history suggestions and autocomplete spec suggestions",
+        "description": "Toggle between history suggestions and spec suggestions (only when beta.history.mode is show or history_only)",
         "availability": "WHEN_FOCUSED",
         "defaultBindings": ["control+r"]
       },

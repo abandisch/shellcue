@@ -1323,6 +1323,16 @@ impl InputParser {
         }
     }
 
+    /// Length of an invalid UTF-8 sequence starting `bytes`; `None` if valid or incomplete.
+    fn invalid_utf8_len(bytes: &[u8]) -> Option<usize> {
+        let err = std::str::from_utf8(&bytes[..bytes.len().min(4)]).err()?;
+        if err.valid_up_to() == 0 {
+            err.error_len()
+        } else {
+            None
+        }
+    }
+
     fn dispatch_callback<F: FnMut(Option<Bytes>, InputEvent)>(&mut self, mut callback: F, event: InputEvent) {
         match (self.state, event) {
             (
@@ -1368,7 +1378,9 @@ impl InputParser {
             (InputState::EscapeMaybeAlt, event) => {
                 // The prior ESC was not part of an ALT sequence, so emit
                 // both it and the current event
-                let raw_esc = self.raw_byte_stack.split_off(1);
+                self.state = InputState::Normal;
+                let esc_len = self.raw_byte_stack.len().min(1);
+                let raw_esc = self.raw_byte_stack.split_to(esc_len);
                 callback(
                     Some(raw_esc.freeze()),
                     InputEvent::Key(KeyEvent {
@@ -1393,7 +1405,8 @@ impl InputParser {
                     let end_paste = PASTE_END.as_bytes();
                     if let Some(idx) = self.buf.find_subsequence(offset, end_paste) {
                         let pasted = String::from_utf8_lossy(&self.buf.as_slice()[0..idx]).to_string();
-                        self.advance_buf(pasted.len() + end_paste.len());
+                        // The lossy copy can be longer than the bytes; advance by the bytes.
+                        self.advance_buf(idx + end_paste.len());
                         let raw = self.raw_byte_stack.split();
                         callback(Some(raw.freeze()), InputEvent::Paste(pasted));
                         self.state = InputState::Normal;
@@ -1491,6 +1504,10 @@ impl InputParser {
                                         modifiers: Modifiers::NONE,
                                     }),
                                 );
+                            } else if let Some(len) = Self::invalid_utf8_len(self.buf.as_slice()) {
+                                // Pass invalid bytes on raw; waiting would stall later keys.
+                                self.advance_buf(len);
+                                self.dispatch_callback(&mut callback, InputEvent::RawString);
                             } else {
                                 // We need more data to recognize the input, so
                                 // yield the remainder of the slice
@@ -1854,5 +1871,89 @@ mod test {
         })]);
 
         // <esc> <char> -> Alt-keypress or keycode sequence
+    }
+
+    fn parse_collecting_raw(p: &mut InputParser, input: &[u8]) -> (Vec<InputEvent>, Vec<u8>) {
+        let mut events = vec![];
+        let mut raw_out = vec![];
+        p.parse(
+            input,
+            |raw, e| {
+                if let Some(raw) = raw {
+                    raw_out.extend_from_slice(&raw);
+                }
+                events.push(e);
+            },
+            false,
+        );
+        (events, raw_out)
+    }
+
+    #[test]
+    fn paste_with_invalid_utf8_passes_through_unchanged() {
+        let mut p = InputParser::new();
+        let mut input = PASTE_START.as_bytes().to_vec();
+        input.extend_from_slice(&[b'a', 0xff, 0xfe, b'b', 0xc3]);
+        input.extend_from_slice(PASTE_END.as_bytes());
+        input.push(b'x');
+
+        let (events, raw) = parse_collecting_raw(&mut p, &input);
+
+        assert_eq!(raw, input);
+        assert_eq!(events, vec![
+            InputEvent::Paste("a\u{FFFD}\u{FFFD}b\u{FFFD}".to_owned()),
+            InputEvent::Key(KeyEvent {
+                key: KeyCode::Char('x'),
+                modifiers: Modifiers::NONE,
+            }),
+        ]);
+    }
+
+    #[test]
+    fn invalid_utf8_key_bytes_do_not_stall_input() {
+        let mut p = InputParser::new();
+        let input = b"\xff\xc3a";
+
+        let (events, raw) = parse_collecting_raw(&mut p, input);
+
+        assert_eq!(raw, input.to_vec());
+        assert_eq!(events, vec![
+            InputEvent::RawString,
+            InputEvent::RawString,
+            InputEvent::Key(KeyEvent {
+                key: KeyCode::Char('a'),
+                modifiers: Modifiers::NONE,
+            }),
+        ]);
+    }
+
+    #[test]
+    fn escape_then_invalid_byte_keeps_order_and_no_alt() {
+        let mut p = InputParser::new();
+        let input = b"\x1b\xffa";
+
+        let mut chunks = Vec::new();
+        let mut events = Vec::new();
+        p.parse(
+            input,
+            |raw, e| {
+                chunks.push(raw.map(|raw| raw.to_vec()).unwrap_or_default());
+                events.push(e);
+            },
+            false,
+        );
+
+        assert_eq!(chunks, vec![b"\x1b".to_vec(), b"\xff".to_vec(), b"a".to_vec()]);
+        assert_eq!(events, vec![
+            InputEvent::Key(KeyEvent {
+                key: KeyCode::Escape,
+                modifiers: Modifiers::NONE,
+            }),
+            InputEvent::RawString,
+            InputEvent::Key(KeyEvent {
+                key: KeyCode::Char('a'),
+                modifiers: Modifiers::NONE,
+            }),
+        ]);
     }
 }

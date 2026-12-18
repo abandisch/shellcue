@@ -69,8 +69,8 @@ message Hostbound {
   }
 
   message Handshake {
+    reserved 2;
     string id = 1;
-    string secret = 2;
 
     optional string parent_id = 3;
   }

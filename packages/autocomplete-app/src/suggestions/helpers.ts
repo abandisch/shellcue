@@ -113,7 +113,7 @@ export const getQueryTermForSuggestion = (
     try {
       return getQueryTerm(searchTerm);
     } catch (e) {
-      logger.error("there was an error with getQueryTerm", e);
+      logger.error("there was an error with getQueryTerm", (e as Error)?.name);
     }
   }
 

@@ -25,10 +25,10 @@ const CONNECTION_NAME: &str = env!("InputMethodConnectionName");
 #[tokio::main]
 pub async fn main() {
     let _log_guard = initialize_logging(LogArgs {
-        log_level: Some("trace".to_owned()),
+        log_level: None,
         log_to_stdout: true,
         log_file_path: Some(directories::logs_dir().expect("home dir must be set").join("imk.log")),
-        delete_old_log_file: false,
+        delete_old_log_file: true,
     });
 
     info!("Registering imk controller");

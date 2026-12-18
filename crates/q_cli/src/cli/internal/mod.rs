@@ -291,7 +291,7 @@ impl InternalSubcommand {
                                 break;
                             }
                             tmp_file.write_all(&buffer[..size])?;
-                            trace!("Read {size} bytes\n{}", std::str::from_utf8(&buffer[..size])?);
+                            trace!("Read {size} bytes");
                         }
 
                         let filename: String = tmp_path.to_str().context("invalid file path")?.into();
@@ -602,19 +602,19 @@ pub async fn pre_cmd(alias: Option<String>) -> ExitCode {
                     })),
                 };
                 if let Err(err) = figterm_stream.send_message(message).await {
-                    error!(%err, %session_id, "Failed to send UpdateShellContext to shellcue-term");
+                    error!(%err, "Failed to send UpdateShellContext to shellcue-term");
                     ExitCode::FAILURE
                 } else {
                     ExitCode::SUCCESS
                 }
             },
             Err(err) => {
-                error!(%err, %session_id, "Failed to connect to shellcue-term socket");
+                error!(%err, "Failed to connect to shellcue-term socket");
                 ExitCode::FAILURE
             },
         },
         Err(err) => {
-            error!(%err, %session_id, "Failed to get shellcue-term socket path");
+            error!(%err, "Failed to get shellcue-term socket path");
             ExitCode::FAILURE
         },
     }

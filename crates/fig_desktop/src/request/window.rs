@@ -25,7 +25,7 @@ pub async fn position_window(
     figterm_state: &FigtermState,
     proxy: &EventLoopProxy,
 ) -> RequestResult {
-    debug!(?request, %window_id, "Position Window Request");
+    debug!(%window_id, "Position Window Request");
 
     let size = request.size.as_ref().ok_or("PositionWindowRequest must have a size")?;
     let is_hide = size.width == 1.0 || size.height == 1.0;

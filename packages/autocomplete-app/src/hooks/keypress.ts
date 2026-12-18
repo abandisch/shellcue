@@ -3,8 +3,10 @@ import logger from "loglevel";
 import { Keybindings, Shell } from "@shellcue/api-bindings";
 import { SETTINGS, getSetting } from "@shellcue/api-bindings-wrappers";
 import { ACTIONS, AutocompleteAction } from "../actions";
+import { isHistoryEnabled } from "../history";
 import { useAutocompleteStore } from "../state";
 import { Visibility } from "../state/types";
+import { acceptsKeypress } from "./acceptsKeypress";
 
 export const setInterceptKeystrokes = (
   intercept: boolean,
@@ -46,7 +48,6 @@ export const useAutocompleteKeypressCallback = (
     scroll: scrollToIndex,
     setVisibleState,
 
-    figState,
     setFigState,
   } = useAutocompleteStore();
 
@@ -60,7 +61,10 @@ export const useAutocompleteKeypressCallback = (
       if (scrollWrapAround) {
         newIndex = (newIndex + suggestions.length) % suggestions.length;
       } else if (newIndex === -1 && hideOrShowHistoryOnNegative) {
-        if (getSetting<boolean>(SETTINGS.NAVIGATE_TO_HISTORY)) {
+        if (
+          getSetting<boolean>(SETTINGS.NAVIGATE_TO_HISTORY) &&
+          isHistoryEnabled(settings[SETTINGS.HISTORY_MODE])
+        ) {
           setHistoryModeEnabled((enabled) => !enabled);
           return;
         }
@@ -74,15 +78,27 @@ export const useAutocompleteKeypressCallback = (
       suggestions.length,
       scrollWrapAround,
       setHistoryModeEnabled,
+      settings,
     ],
   );
 
   return useCallback(
     (notification) => {
       const { action, keypress, context: shellContext } = notification;
-      logger.debug("Handling keypress", { notification, keypress, action });
+      logger.debug("Handling keypress", { action });
 
-      setFigState({ ...figState, shellContext });
+      const current = useAutocompleteStore.getState();
+      if (
+        !acceptsKeypress(
+          shellContext?.sessionId,
+          current.figState.shellContext?.sessionId,
+          current.suggestions.length,
+        )
+      ) {
+        return undefined;
+      }
+
+      setFigState({ ...current.figState, shellContext });
 
       if (
         getSetting<boolean>(SETTINGS.ONLY_SHOW_ON_TAB) &&
@@ -134,7 +150,11 @@ export const useAutocompleteKeypressCallback = (
           insertTextForItem(selectedItem, true);
           break;
         case AutocompleteAction.EXECUTE:
-          Shell.insert("\n", undefined, figState.shellContext?.sessionId);
+          Shell.insert(
+            "\n",
+            undefined,
+            useAutocompleteStore.getState().figState.shellContext?.sessionId,
+          );
           break;
         case AutocompleteAction.HIDE_AUTOCOMPLETE:
           setVisibleState(Visibility.HIDDEN_UNTIL_SHOWN);
@@ -150,7 +170,9 @@ export const useAutocompleteKeypressCallback = (
           );
           break;
         case AutocompleteAction.TOGGLE_HISTORY_MODE:
-          setHistoryModeEnabled((enabled) => !enabled);
+          if (isHistoryEnabled(settings[SETTINGS.HISTORY_MODE])) {
+            setHistoryModeEnabled((enabled) => !enabled);
+          }
           break;
         case AutocompleteAction.TOGGLE_DESCRIPTION:
           if (!getSetting<boolean>(SETTINGS.ALWAYS_SHOW_DESCRIPTION)) {
@@ -202,7 +224,7 @@ export const useAutocompleteKeypressCallback = (
       visibleState,
       setVisibleState,
       changeSize,
-      figState,
+      settings,
       setFigState,
     ],
   );

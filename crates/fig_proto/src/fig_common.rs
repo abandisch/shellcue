@@ -45,7 +45,17 @@ pub fn run_process_timeout(requested: Option<&Duration>) -> std::time::Duration 
 
 // Context utils
 
-impl ShellContext {}
+impl ShellContext {
+    /// Diagnostics leave out the shell's environment, its aliases and the session id.
+    pub fn for_diagnostics(self) -> Self {
+        Self {
+            environment_variables: Vec::new(),
+            alias: None,
+            session_id: None,
+            ..self
+        }
+    }
+}
 
 impl Serialize for ShellContext {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>

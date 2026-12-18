@@ -125,6 +125,13 @@ describe("inserting names", () => {
     expect(insert("cd ", { name: "~", type: "arg" })).toBe("~");
   });
 
+  it("keeps a spec's own ~/ unquoted so it still expands", () => {
+    expect(insert("cd ", { name: "~/my dir", type: "arg" })).toBe(
+      "~/'my dir'",
+    );
+    expect(insert("cd ", { name: "~/docs", type: "arg" })).toBe("~/docs");
+  });
+
   it("quotes a generated name starting with ~", () => {
     const item = { name: "~user", type: "arg" as const, fromGenerator: true };
     expect(insert("cd ", item)).toBe("'~user'");
@@ -173,14 +180,18 @@ describe("deleting what the user typed", () => {
     );
   });
 
-  it("keeps typed text the insertion starts with", () => {
-    expect(insert("cat a\\ b\\ c", fromFiles("a b c d"))).toBe("\\ d");
+  it("replaces backslash-escaped spaces with a quoted name", () => {
+    expect(insert("cat a\\ b\\ c", fromFiles("a b c d"))).toBe(
+      `${"\b".repeat(7)}'a b c d'`,
+    );
+    expect(insert("cd a\\ b", fromFiles("a b/", "folder"))).toBe(
+      `${"\b".repeat(4)}'a b'/`,
+    );
   });
 
-  it("deletes an opening single quote", () => {
-    expect(insert("cat 'my fi", fromFiles("my file"))).toBe(
-      `${"\b".repeat(6)}my\\ file`,
-    );
+  it("keeps a typed opening quote the quoted name starts with", () => {
+    expect(insert("cat 'my fi", fromFiles("my file"))).toBe("le'");
+    expect(insert("cd 'a b", fromFiles("a b/", "folder"))).toBe("'/");
   });
 
   it("deletes a closed quoted word", () => {
@@ -191,7 +202,7 @@ describe("deleting what the user typed", () => {
 
   it("deletes an opening double quote", () => {
     expect(insert('cat "my fi', fromFiles("my file"))).toBe(
-      `${"\b".repeat(6)}my\\ file`,
+      `${"\b".repeat(6)}'my file'`,
     );
   });
 
@@ -234,12 +245,12 @@ describe("inserting after an open quote", () => {
   });
 
   it("escapes a name after the closing quote", () => {
-    expect(insert('cat "dir/', inFolder("a b"))).toBe('"a\\ b');
+    expect(insert('cat "dir/', inFolder("a b"))).toBe("\"'a b'");
   });
 
   it("deletes a lone trailing backslash", () => {
-    expect(insert("cat dir/\\", inFolder("a b"))).toBe("\ba\\ b");
-    expect(insert('cat "dir/\\', inFolder("a b"))).toBe('\b"a\\ b');
+    expect(insert("cat dir/\\", inFolder("a b"))).toBe("\b'a b'");
+    expect(insert('cat "dir/\\', inFolder("a b"))).toBe("\b\"'a b'");
   });
 
   it("inserts nothing when the quoted word cannot be matched", () => {
@@ -301,7 +312,7 @@ describe("generator results are data", () => {
     const result = await runGenerator({ script: ["ls"], splitOn: "\n" });
     const hasInsertValue = result.some((s) => "insertValue" in s);
     expect(hasInsertValue).toBe(false);
-    expect(insertAll(result)).toEqual(["my\\ file", "'~user'", "'$(id)'"]);
+    expect(insertAll(result)).toEqual(["'my file'", "'~user'", "'$(id)'"]);
   });
 
   it("checks insertValues from a script's postProcess", async () => {

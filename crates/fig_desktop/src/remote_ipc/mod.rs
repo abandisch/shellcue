@@ -6,7 +6,6 @@ use bytes::BytesMut;
 use fig_proto::fig::server_originated_message::Submessage as ServerOriginatedSubMessage;
 use fig_proto::fig::{
     EditBufferChangedNotification,
-    HistoryUpdatedNotification,
     KeybindingPressedNotification,
     LocationChangedNotification,
     Notification,
@@ -25,7 +24,10 @@ use fig_proto::local::{
 };
 use fig_proto::prost::Message;
 use fig_proto::remote::clientbound;
-use fig_remote_ipc::figterm::FigtermState;
+use fig_remote_ipc::figterm::{
+    FigtermState,
+    InterceptMode,
+};
 use tracing::{
     debug,
     error,
@@ -247,36 +249,31 @@ impl fig_remote_ipc::RemoteHookHandler for RemoteHook {
             session.context.clone_from(&hook.context);
         });
 
-        self.notifications_state
-            .broadcast_notification_all(
-                &NotificationType::NotifyOnHistoryUpdated,
-                Notification {
-                    r#type: Some(fig_proto::fig::notification::Type::HistoryUpdatedNotification(
-                        HistoryUpdatedNotification {
-                            command: hook.command.clone(),
-                            process_name: hook.context.as_ref().and_then(|ctx| ctx.process_name.clone()),
-                            current_working_directory: hook
-                                .context
-                                .as_ref()
-                                .and_then(|ctx| ctx.current_working_directory.clone()),
-                            session_id: Some(session_id.to_string()),
-                            hostname: hook.context.as_ref().and_then(|ctx| ctx.hostname.clone()),
-                            exit_code: hook.exit_code,
-                        },
-                    )),
-                },
-                &self.proxy,
-            )
-            .await?;
-
         Ok(None)
     }
 
     async fn intercepted_key(
         &mut self,
         InterceptedKeyHook { action, context, .. }: InterceptedKeyHook,
-        _session_id: Uuid,
+        session_id: Uuid,
+        figterm_state: &Arc<FigtermState>,
     ) -> Result<Option<clientbound::response::Response>> {
+        let accepted = {
+            let inner = figterm_state.inner.lock();
+            accepts_intercepted_key(
+                inner.most_recent,
+                session_id,
+                inner
+                    .linked_sessions
+                    .get(&session_id)
+                    .map(|session| (session.intercept, session.intercept_global)),
+            )
+        };
+        if !accepted {
+            debug!("Intercepted key from a session that is not focused and intercepting dropped");
+            return Ok(None);
+        }
+
         debug!(%action, "Intercepted Key Action");
 
         self.notifications_state
@@ -296,5 +293,36 @@ impl fig_remote_ipc::RemoteHookHandler for RemoteHook {
             .await?;
 
         Ok(None)
+    }
+}
+
+/// Only the focused session, while the app intercepts keys for it, may press keys in the popup.
+fn accepts_intercepted_key(
+    most_recent: Option<Uuid>,
+    session_id: Uuid,
+    intercept: Option<(InterceptMode, InterceptMode)>,
+) -> bool {
+    most_recent == Some(session_id)
+        && intercept.is_some_and(|(bound, global)| bound == InterceptMode::Locked || global == InterceptMode::Locked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intercepted_key_needs_focused_intercepting_session() {
+        let focused = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let on = Some((InterceptMode::Locked, InterceptMode::Unlocked));
+        let global = Some((InterceptMode::Unlocked, InterceptMode::Locked));
+        let off = Some((InterceptMode::Unlocked, InterceptMode::Unlocked));
+
+        assert!(accepts_intercepted_key(Some(focused), focused, on));
+        assert!(accepts_intercepted_key(Some(focused), focused, global));
+        assert!(!accepts_intercepted_key(Some(focused), focused, off));
+        assert!(!accepts_intercepted_key(Some(focused), other, on));
+        assert!(!accepts_intercepted_key(None, focused, on));
+        assert!(!accepts_intercepted_key(Some(focused), focused, None));
     }
 }

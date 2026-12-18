@@ -28,8 +28,6 @@ use crossterm::style::Stylize;
 use crossterm::terminal::{
     Clear,
     ClearType,
-    disable_raw_mode,
-    enable_raw_mode,
 };
 use crossterm::{
     cursor,
@@ -49,7 +47,6 @@ use fig_integrations::shell::{
 };
 use fig_ipc::{
     BufferedUnixStream,
-    SendMessage,
     SendRecvMessage,
 };
 use fig_os_shim::{
@@ -89,7 +86,6 @@ use spinners::{
     Spinner,
     Spinners,
 };
-use tokio::io::AsyncBufReadExt;
 
 use super::diagnostics::verify_integration;
 use crate::util::desktop::{
@@ -639,14 +635,14 @@ impl DoctorCheck for PtySocketCheck {
         };
         let socket_path = fig_util::directories::figterm_socket_path(term_session).context("No shellcue-term path")?;
 
-        check_socket_perms(&socket_path).await?;
-
         if let Err(err) = check_file_exists(&socket_path) {
             return Err(DoctorError::Error {
                 reason: "Tried to find the socket file, but it wasn't there.".into(),
                 info: vec![
-                    format!("{PRODUCT_NAME} uses the /tmp directory for sockets.").into(),
-                    "Did you delete files in /tmp? The OS will clear it automatically.".into(),
+                    format!(
+                        "{PTY_BINARY_NAME} makes this socket when the terminal session starts; it is gone if that session ended or its folder was removed."
+                    )
+                    .into(),
                     format!(
                         "Try making a new tab or window in your terminal, then run {} again.",
                         format!("{CLI_BINARY_NAME} doctor").magenta()
@@ -659,74 +655,13 @@ impl DoctorCheck for PtySocketCheck {
             });
         }
 
+        check_socket_perms(&socket_path).await?;
+
         // Connect to the socket
         let mut conn = match BufferedUnixStream::connect_timeout(&socket_path, Duration::from_secs(2)).await {
             Ok(connection) => connection,
             Err(err) => return Err(doctor_error!("Socket exists but could not connect: {err}")),
         };
-
-        // Try sending an insert event and ensure it inserts what is expected
-        enable_raw_mode().with_context(|| {
-            format!(
-                "Your terminal doesn't support raw mode, which is required to verify that the {PTY_BINARY_NAME} socket works"
-            )
-        })?;
-
-        let test_message = format!("Testing {PTY_BINARY_NAME}...\n");
-        let test_message_ = test_message.clone();
-
-        let write_handle: tokio::task::JoinHandle<Result<BufferedUnixStream, DoctorError>> = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs_f32(0.2)).await;
-
-            let message = fig_proto::figterm::FigtermRequestMessage {
-                request: Some(fig_proto::figterm::figterm_request_message::Request::InsertText(
-                    fig_proto::figterm::InsertTextRequest {
-                        insertion: Some(test_message_),
-                        deletion: None,
-                        offset: None,
-                        immediate: Some(true),
-                        insertion_buffer: None,
-                        insert_during_command: Some(true),
-                    },
-                )),
-            };
-
-            conn.send_message(message).await.map_err(|err| doctor_error!("{err}"))?;
-
-            Ok(conn)
-        });
-
-        let mut buffer = String::new();
-        let mut stdin = tokio::io::BufReader::new(tokio::io::stdin());
-
-        let timeout = tokio::time::timeout(Duration::from_secs_f32(1.2), stdin.read_line(&mut buffer));
-
-        let timeout_result: Result<(), DoctorError> = match timeout.await {
-            Ok(Ok(_)) => {
-                if buffer.trim() == test_message.trim() {
-                    Ok(())
-                } else {
-                    Err(DoctorError::Warning(
-                        format!(
-                            "{PTY_BINARY_NAME} socket did not read buffer correctly, don't press any keys while the checks are running: {buffer:?}"
-                        )
-                        .into(),
-                    ))
-                }
-            },
-            Ok(Err(err)) => Err(doctor_error!("{PTY_BINARY_NAME} socket err: {}", err)),
-            Err(_) => Err(doctor_error!("{PTY_BINARY_NAME} socket write timed out after 1s")),
-        };
-
-        disable_raw_mode().context("Failed to disable raw mode")?;
-
-        let mut conn = match write_handle.await {
-            Ok(Ok(conn)) => conn,
-            Ok(Err(err)) => return Err(doctor_error!("Failed to write to {PTY_BINARY_NAME} socket: {err}")),
-            Err(err) => return Err(doctor_error!("Failed to write to {PTY_BINARY_NAME} socket: {err}")),
-        };
-
-        timeout_result?;
 
         // Figterm diagnostics
 

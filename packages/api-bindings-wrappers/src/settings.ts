@@ -28,11 +28,9 @@ export enum SETTINGS {
 
   FUZZY_SEARCH = "autocomplete.fuzzySearch",
 
-  DISABLE_HISTORY_LOADING = "autocomplete.history.disableLoading",
   // History settings
-  // one of "off", "history_only", "show"
+  // one of "off", "history_only", "show"; unset means "off" and zsh history is never read
   HISTORY_MODE = "beta.history.mode",
-  HISTORY_COMMAND = "beta.history.customCommand",
   HISTORY_CTRL_R_TOGGLE = "beta.history.ctrl-r",
 
   FIRST_COMMAND_COMPLETION = "autocomplete.firstTokenCompletion",

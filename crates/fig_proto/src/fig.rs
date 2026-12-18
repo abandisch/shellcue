@@ -23,7 +23,6 @@ mod internal {
                 NotificationType::NotifyOnProcessChanged => "process_change",
                 NotificationType::NotifyOnKeybindingPressed => "keybinding_pressed",
                 NotificationType::NotifyOnFocusChanged => "focus_change",
-                NotificationType::NotifyOnHistoryUpdated => "history_update",
                 NotificationType::NotifyOnLocalStateChanged => "local_state_change",
                 NotificationType::NotifyOnEvent => "event",
             })

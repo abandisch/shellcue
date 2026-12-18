@@ -34,10 +34,7 @@ use fig_proto::remote::{
     hostbound,
 };
 use fig_util::PTY_BINARY_NAME;
-use tokio::net::{
-    UnixListener,
-    UnixStream,
-};
+use tokio::net::UnixStream;
 use tokio::select;
 use tokio::sync::Notify;
 use tokio::time::{
@@ -63,29 +60,20 @@ use crate::figterm::{
     InterceptMode,
 };
 
+/// Messages waiting to be written to one terminal; when full, reading from it waits.
+const CLIENTBOUND_QUEUE_LEN: usize = 256;
+
 pub async fn start_remote_ipc(
     socket_path: PathBuf,
     figterm_state: Arc<FigtermState>,
     hook: impl RemoteHookHandler + Send + Clone + 'static,
 ) -> Result<()> {
-    if let Some(parent) = socket_path.parent() {
-        if !parent.exists() {
-            std::fs::create_dir_all(parent).context("Failed creating socket path")?;
-        }
-
-        #[cfg(unix)]
-        {
-            use std::fs::Permissions;
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(parent, Permissions::from_mode(0o700))?;
-        }
-    }
-
-    tokio::fs::remove_file(&socket_path).await.ok();
-
-    let listener = UnixListener::bind(socket_path)?;
+    let listener = fig_ipc::bind_socket(&socket_path).context("Failed creating the remote socket")?;
 
     while let Ok((stream, _)) = listener.accept().await {
+        if fig_ipc::check_peer(&stream).is_err() {
+            continue;
+        }
         tokio::spawn(handle_remote_ipc(stream, figterm_state.clone(), hook.clone()));
     }
 
@@ -98,7 +86,7 @@ pub async fn handle_remote_ipc(
     mut hook: impl RemoteHookHandler + Send,
 ) {
     let (reader, writer) = tokio::io::split(stream);
-    let (clientbound_tx, clientbound_rx) = flume::unbounded();
+    let (clientbound_tx, clientbound_rx) = flume::bounded(CLIENTBOUND_QUEUE_LEN);
 
     let bad_connection = Arc::new(Notify::new());
 
@@ -125,45 +113,21 @@ pub async fn handle_remote_ipc(
             }
             message = reader.recv_message::<Hostbound>() => match message {
                 Ok(Some(message)) => {
-                    trace!(?message, "Received remote message");
+                    trace!("Received remote message");
                     if let Some(response) = match message.packet {
-                        Some(hostbound::Packet::Handshake(handshake)) => {
-                            let result = if initialized {
+                        Some(hostbound::Packet::Handshake(_)) => {
+                            if initialized {
                                 // maybe they missed our response, but they should've been listening harder
                                 Some(clientbound::Packet::HandshakeResponse(HandshakeResponse {
                                     success: false,
                                 }))
-                            } else if let Some(success) = figterm_state.with_update(session_id, |session| {
-                                if session.secret == handshake.secret {
-                                    initialized = true;
-                                    session.writer = Some(clientbound_tx.clone());
-                                    session.dead_since = None;
-                                    session.on_close_tx = on_close_tx.clone();
-                                    debug!(
-                                        "Client auth for {} accepted because of secret match ({} = {})",
-                                        handshake.id, session.secret, handshake.secret
-                                    );
-                                    true
-                                } else {
-                                    debug!(
-                                        "Client auth for {} rejected because of secret mismatch ({} =/= {})",
-                                        handshake.id, session.secret, handshake.secret
-                                    );
-                                    false
-                                }
-                            }) {
-                                Some(clientbound::Packet::HandshakeResponse(HandshakeResponse { success }))
                             } else {
                                 initialized = true;
                                 let (command_tx, command_rx) = flume::unbounded();
                                 tokio::spawn(handle_commands(command_rx, figterm_state.clone(), session_id));
-                                debug!(
-                                    "Client auth for {} accepted because of new id with secret {}",
-                                    handshake.id, handshake.secret
-                                );
+                                debug!("Client auth accepted");
                                 figterm_state.insert(FigtermSession {
                                     id: session_id,
-                                    secret: handshake.secret.clone(),
                                     sender: command_tx,
                                     writer: Some(clientbound_tx.clone()),
                                     dead_since: None,
@@ -183,28 +147,7 @@ pub async fn handle_remote_ipc(
                                 Some(clientbound::Packet::HandshakeResponse(HandshakeResponse {
                                     success: true,
                                 }))
-                            };
-
-                            if matches!(result, Some(clientbound::Packet::HandshakeResponse(HandshakeResponse { success: true }))) {
-                                if let Some(parent_id) = handshake.parent_id {
-                                    let inner = figterm_state.inner.lock();
-                                    let sessions = inner.linked_sessions.values();
-                                    for session in sessions {
-                                        if let Some(ref writer) = session.writer {
-                                            let notification = clientbound::Packet::NotifyChildSessionStarted(
-                                                clientbound::NotifyChildSessionStarted { parent_id: parent_id.clone() }
-                                            );
-                                            writer.send(
-                                                Clientbound {
-                                                    packet: Some(notification)
-                                                }
-                                            ).ok();
-                                        }
-                                    }
-                                }
                             }
-
-                            result
                         },
                         Some(hostbound::Packet::Request(hostbound::Request { request: Some(request), nonce })) => {
                             if matches!(
@@ -262,7 +205,7 @@ pub async fn handle_remote_ipc(
                                         if let Some(shell_context) = &intercepted_key.context {
                                             hook.shell_context(shell_context, session_id).await;
                                         }
-                                        hook.intercepted_key(intercepted_key, session_id).await
+                                        hook.intercepted_key(intercepted_key, session_id, &figterm_state).await
                                     },
                                 } ;
 
@@ -299,11 +242,11 @@ pub async fn handle_remote_ipc(
                         Some(hostbound::Packet::Request(hostbound::Request { request: None, .. })
                             | hostbound::Packet::Response(hostbound::Response { response: None, .. }))
                             | None => {
-                            warn!(?message.packet, "Received unknown remote packet");
+                            warn!("Received unknown remote packet");
                             None
                         }
                     } {
-                        let _ = clientbound_tx.send(Clientbound { packet: Some(response) });
+                        let _ = clientbound_tx.send_async(Clientbound { packet: Some(response) }).await;
                     }
                 }
                 Ok(None) => {
@@ -354,7 +297,7 @@ async fn handle_outgoing(
             },
             message = outgoing.recv_async() => {
                 if let Ok(message) = message {
-                    trace!(?message, "Sending remote message");
+                    trace!("Sending remote message");
                     if let Err(err) = writer.send_message(message).await {
                         error!(%err, "remote outgoing task send error");
                         bad_connection.notify_one();

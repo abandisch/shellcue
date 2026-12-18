@@ -193,7 +193,7 @@ impl KeyInterceptor {
     }
 
     pub fn intercept_key(&self, key_event: &KeyEvent) -> Option<String> {
-        trace!(?key_event, "Intercepting key");
+        trace!("Intercepting key");
 
         match (self.intercept_global, self.intercept) {
             (true, false) => {

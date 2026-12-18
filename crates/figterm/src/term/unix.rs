@@ -298,7 +298,7 @@ impl Terminal for UnixTerminal {
                     res = stdin.read_buf(&mut buf) => {
                         match res {
                             Ok(n) => {
-                                trace!(buf =? &buf[0..n], "Read input");
+                                trace!(len = n, "Read input");
                                 let full = buf.capacity() == buf.len();
                                 if full {
                                     buf.reserve(buf.len());
@@ -316,7 +316,7 @@ impl Terminal for UnixTerminal {
                         }
                     }
                     _ = read_timeout.tick(), if !buf.is_empty() && !IMMEDIATE_MODE.load(Ordering::SeqCst) => {
-                        tracing::debug!(?buf, "Parsing input");
+                        tracing::debug!(len = buf.len(), "Parsing input");
                         parse_buf!().await;
                     }
                     _ = window_change_signal.recv() => {

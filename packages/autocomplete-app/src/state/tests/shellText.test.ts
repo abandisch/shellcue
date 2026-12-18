@@ -10,8 +10,9 @@ import {
 describe("escapeInsertion", () => {
   const cases: [string, string, boolean, string][] = [
     ["a safe name", "v1.0_a@b:c,d+e%-f", false, "v1.0_a@b:c,d+e%-f"],
-    ["a space", "my file", false, "my\\ file"],
-    ["several spaces", "a b c", false, "a\\ b\\ c"],
+    ["a space", "my file", false, "'my file'"],
+    ["several spaces", "a b c", false, "'a b c'"],
+    ["a backslash and a space", "a\\ b", false, "'a\\ b'"],
     ["a semicolon", "a;rm -rf ~", false, "'a;rm -rf ~'"],
     ["a dollar", "$HOME", false, "'$HOME'"],
     ["a backtick", "a`id`", false, "'a`id`'"],
@@ -28,7 +29,7 @@ describe("escapeInsertion", () => {
     ["a cursor marker", "a{cursor}b", false, "'a{cursor}b'"],
     ["a Unicode name", "café-日本語", false, "café-日本語"],
     ["a decomposed accent", "cafe\u0301", false, "cafe\u0301"],
-    ["a folder", "my dir/", true, "my\\ dir/"],
+    ["a folder", "my dir/", true, "'my dir'/"],
     ["a folder needing quotes", "a;b/", true, "'a;b'/"],
     ["a folder without its slash", "a;b", true, "'a;b'"],
     ["an empty name", "", false, ""],

@@ -3,7 +3,6 @@ import {
   ProcessChangedNotification,
   ShellPromptReturnedNotification,
   TextUpdate,
-  HistoryUpdatedNotification,
   TextUpdateSchema,
 } from "@shellcue/proto/fig";
 import { sendInsertTextRequest } from "./requests.js";
@@ -43,28 +42,6 @@ export const promptDidReturn = {
       (notification) => {
         switch (notification?.type?.case) {
           case "shellPromptReturnedNotification":
-            return handler(notification.type.value);
-          default:
-            break;
-        }
-
-        return { unsubscribe: false };
-      },
-    );
-  },
-};
-
-export const historyUpdated = {
-  subscribe(
-    handler: (
-      notification: HistoryUpdatedNotification,
-    ) => NotificationResponse | undefined,
-  ) {
-    return _subscribe(
-      { type: NotificationType.NOTIFY_ON_HISTORY_UPDATED },
-      (notification) => {
-        switch (notification?.type?.case) {
-          case "historyUpdatedNotification":
             return handler(notification.type.value);
           default:
             break;

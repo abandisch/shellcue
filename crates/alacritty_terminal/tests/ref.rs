@@ -106,8 +106,6 @@ struct Mock;
 
 impl EventListener for Mock {
     fn send_event(&self, _event: Event<'_>, _shell_state: &ShellState) {}
-
-    fn log_level_event(&self, _level: Option<String>) {}
 }
 
 fn ref_test(dir: &Path) {

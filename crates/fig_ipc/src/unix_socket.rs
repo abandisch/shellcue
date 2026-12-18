@@ -1,73 +1,109 @@
+use std::fs::{
+    Metadata,
+    Permissions,
+};
+use std::os::unix::fs::{
+    DirBuilderExt,
+    FileTypeExt,
+    MetadataExt,
+    PermissionsExt,
+};
 use std::path::Path;
 use std::time::Duration;
 
-use tokio::net::UnixStream;
+use tokio::net::{
+    UnixListener,
+    UnixStream,
+};
 use tracing::{
-    debug,
     error,
     trace,
-    warn,
 };
 
 use crate::{
     BufferedReader,
     ConnectError,
+    check_peer,
 };
 
-struct OctalU32(u32);
-
-impl std::fmt::Display for OctalU32 {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:o}", self.0)
+fn refuse(path: &Path, reason: &'static str) -> ConnectError {
+    error!(?path, reason, "Refusing socket path");
+    ConnectError::UnsafeSocket {
+        path: path.to_owned(),
+        reason,
     }
 }
 
+fn current_uid() -> u32 {
+    nix::unistd::geteuid().as_raw()
+}
+
+/// `metadata` must come from lstat, so a symlink is refused as not a directory.
+fn check_dir_metadata(metadata: &Metadata, uid: u32) -> Result<(), &'static str> {
+    if !metadata.file_type().is_dir() {
+        return Err("not a directory");
+    }
+    if metadata.uid() != uid {
+        return Err("directory owned by another user");
+    }
+    if metadata.mode() & 0o022 != 0 {
+        return Err("directory writable by group or others");
+    }
+    Ok(())
+}
+
+/// `metadata` must come from lstat.
+fn check_socket_metadata(metadata: &Metadata, uid: u32) -> Result<(), &'static str> {
+    if !metadata.file_type().is_socket() {
+        return Err("not a socket");
+    }
+    if metadata.uid() != uid {
+        return Err("socket owned by another user");
+    }
+    Ok(())
+}
+
+/// Refuses a socket unless it and its directory belong to the current user and only they can change
+/// the directory.
 pub async fn validate_socket(socket: impl AsRef<Path>) -> Result<(), ConnectError> {
-    cfg_if::cfg_if! {
-            if #[cfg(unix)] {
-            use std::os::unix::fs::PermissionsExt;
-
-            let socket = socket.as_ref();
-
-            match tokio::fs::metadata(socket).await {
-                Ok(metadata) => {
-                    let mode = metadata.permissions().mode();
-                    if validate_mode_bits(mode, 0o600) {
-                        debug!(?socket, mode =% OctalU32(mode), "Socket permissions are 0o600");
-                        return Ok(());
-                    }
-                    warn!(?socket, mode =% OctalU32(mode), "Socket permissions are not 0o600");
-                },
-                Err(err) => {
-                    warn!(%err, ?socket, "Failed to get socket metadata, checking parent folder permissions");
-                },
-            }
-
-            if let Some(parent_path) = socket.parent() {
-                let metadata = tokio::fs::metadata(parent_path).await?;
-                let mode = metadata.permissions().mode();
-                if validate_mode_bits(mode, 0o700) {
-                    debug!(?socket, mode =% OctalU32(mode), "Socket folder permissions are 0o700");
-                    return Ok(());
-                }
-                warn!(?socket, mode =% OctalU32(mode), "Socket folder permissions are not 0o700");
-            }
-
-            error!(?socket, "Incorrect socket permissions, not connecting to socket");
-            Err(ConnectError::IncorrectSocketPermissions)
-        } else {
-            compile_error!("Unsupported platform");
-        }
-    }
+    let socket = socket.as_ref();
+    let uid = current_uid();
+    let dir = socket.parent().ok_or_else(|| refuse(socket, "no parent directory"))?;
+    let dir_metadata = tokio::fs::symlink_metadata(dir).await?;
+    check_dir_metadata(&dir_metadata, uid).map_err(|reason| refuse(dir, reason))?;
+    let metadata = tokio::fs::symlink_metadata(socket).await?;
+    check_socket_metadata(&metadata, uid).map_err(|reason| refuse(socket, reason))
 }
 
-/// Connects to a unix socket
+/// Creates `dir` (0o700) and refuses it unless only the current user can change it.
+pub fn prepare_socket_dir(dir: &Path) -> Result<(), ConnectError> {
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let uid = current_uid();
+    let metadata = std::fs::symlink_metadata(dir)?;
+    if metadata.file_type().is_dir() && metadata.uid() == uid && metadata.mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, Permissions::from_mode(0o700))?;
+    }
+    let metadata = std::fs::symlink_metadata(dir)?;
+    check_dir_metadata(&metadata, uid).map_err(|reason| refuse(dir, reason))
+}
+
+/// Binds a socket only the current user can reach, replacing a stale one.
+pub fn bind_socket(path: &Path) -> Result<UnixListener, ConnectError> {
+    let dir = path.parent().ok_or_else(|| refuse(path, "no parent directory"))?;
+    prepare_socket_dir(dir)?;
+    std::fs::remove_file(path).ok();
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+/// Connects to a unix socket served by a ShellCue program of the current user
 pub async fn socket_connect(socket_path: impl AsRef<Path>) -> Result<UnixStream, ConnectError> {
     let socket_path = socket_path.as_ref();
 
-    validate_socket(&socket_path).await?;
+    validate_socket(socket_path).await?;
 
-    let stream = match UnixStream::connect(&socket_path).await {
+    let stream = match UnixStream::connect(socket_path).await {
         Ok(stream) => stream,
         Err(err) => {
             error!(%err, ?socket_path, "Failed to connect");
@@ -75,22 +111,7 @@ pub async fn socket_connect(socket_path: impl AsRef<Path>) -> Result<UnixStream,
         },
     };
 
-    // Set lower permissions bits to 0o600
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(metadata) = tokio::fs::metadata(&socket_path).await {
-            let mut permissions = metadata.permissions();
-            let new_mode = 0o600 | (permissions.mode() & !0o777);
-            if permissions.mode() != new_mode {
-                debug!(?socket_path, mode =% OctalU32(new_mode), "Setting socket permissions to 0o600");
-                permissions.set_mode(new_mode);
-                if let Err(err) = tokio::fs::set_permissions(&socket_path, permissions).await {
-                    warn!(%err, ?socket_path, "Failed to set socket permissions");
-                }
-            }
-        }
-    }
+    check_peer(&stream)?;
 
     trace!(?socket_path, "Connected");
 
@@ -108,11 +129,6 @@ pub async fn socket_connect_timeout(socket: impl AsRef<Path>, timeout: Duration)
             Err(ConnectError::Timeout)
         },
     }
-}
-
-/// Checks all the lower bits of a permission with the mask 0o777
-fn validate_mode_bits(left: u32, right: u32) -> bool {
-    left & 0o777 == right & 0o777
 }
 
 pub type BufferedUnixStream = BufferedReader<UnixStream>;
@@ -133,50 +149,87 @@ impl BufferedUnixStream {
 mod tests {
     use super::*;
 
+    fn mode(path: &Path) -> u32 {
+        std::fs::symlink_metadata(path).unwrap().mode() & 0o777
+    }
+
     #[tokio::test]
     async fn test_validate_socket() {
         let dir = tempfile::tempdir().unwrap();
-        let socket_path = dir.path().join("socket.sock");
+        let socket_path = dir.path().join("sockets").join("socket.sock");
 
-        let socket_thread = tokio::spawn({
-            let socket_path = socket_path.clone();
-            async move {
-                let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
-                listener.accept().await.unwrap();
-            }
+        let listener = bind_socket(&socket_path).unwrap();
+        assert_eq!(mode(socket_path.parent().unwrap()), 0o700);
+        assert_eq!(mode(&socket_path), 0o600);
+
+        let socket_thread = tokio::spawn(async move {
+            listener.accept().await.unwrap();
         });
-
-        assert!(socket_connect(&socket_path).await.is_err());
-
-        #[cfg(unix)]
-        {
-            use std::fs::Permissions;
-            use std::os::unix::fs::PermissionsExt;
-            tokio::fs::set_permissions(&dir, Permissions::from_mode(0o700))
-                .await
-                .unwrap();
-        }
-
-        // Wait some time for the socket to start listening.
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
 
         let _stream = socket_connect(&socket_path).await.expect("Failed to validate socket");
 
         socket_thread.abort();
     }
 
-    /// If this test fails, we need to reevaluate the permissions model design around our sockets
-    /// and double check with security
+    #[tokio::test]
+    async fn refuses_a_directory_others_can_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket_path = dir.path().join("socket.sock");
+        let _listener = UnixListener::bind(&socket_path).unwrap();
+
+        for writable in [0o720, 0o702, 0o777] {
+            std::fs::set_permissions(dir.path(), Permissions::from_mode(writable)).unwrap();
+            assert!(validate_socket(&socket_path).await.is_err(), "{writable:o}");
+        }
+        std::fs::set_permissions(dir.path(), Permissions::from_mode(0o755)).unwrap();
+        assert!(validate_socket(&socket_path).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn refuses_a_symlinked_directory_and_a_non_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let socket_path = real.join("socket.sock");
+        let _listener = bind_socket(&socket_path).unwrap();
+        assert!(validate_socket(&socket_path).await.is_ok());
+
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(validate_socket(link.join("socket.sock")).await.is_err());
+        assert!(prepare_socket_dir(&link).is_err());
+
+        let file = real.join("file.sock");
+        std::fs::write(&file, "").unwrap();
+        assert!(validate_socket(&file).await.is_err());
+    }
+
     #[test]
-    fn test_validate_mode_bits() {
-        let valid = 0o700;
+    fn checks_the_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let metadata = std::fs::symlink_metadata(dir.path()).unwrap();
+        assert!(check_dir_metadata(&metadata, current_uid()).is_ok());
+        assert!(check_dir_metadata(&metadata, current_uid().wrapping_add(1)).is_err());
+    }
 
-        for i in 0..0o700 {
-            assert!(!validate_mode_bits(i, valid));
-        }
+    #[tokio::test]
+    async fn checks_the_socket_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket_path = dir.path().join("socket.sock");
+        let _listener = UnixListener::bind(&socket_path).unwrap();
+        let metadata = std::fs::symlink_metadata(&socket_path).unwrap();
+        assert!(check_socket_metadata(&metadata, current_uid()).is_ok());
+        assert!(check_socket_metadata(&metadata, current_uid().wrapping_add(1)).is_err());
+    }
 
-        for i in 0o701..0o777 {
-            assert!(!validate_mode_bits(i, valid));
-        }
+    #[test]
+    fn prepare_socket_dir_tightens_an_own_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let sockets = dir.path().join("a").join("b");
+        prepare_socket_dir(&sockets).unwrap();
+        assert_eq!(mode(&sockets), 0o700);
+
+        std::fs::set_permissions(&sockets, Permissions::from_mode(0o777)).unwrap();
+        prepare_socket_dir(&sockets).unwrap();
+        assert_eq!(mode(&sockets), 0o700);
     }
 }

@@ -164,7 +164,7 @@ pub async fn api_request(
     let response = match message {
         Ok(request) => {
             let id = request.id;
-            trace!(?request, %window_id, "Received request");
+            trace!(?id, %window_id, "Received request");
             match fig_desktop_api::handler::api_request(
                 EventHandler::default(),
                 Context {

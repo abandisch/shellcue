@@ -17,13 +17,7 @@ import {
 } from "@shellcue/shell-parser";
 import { SpecLocationSource } from "@shellcue/shared/utils";
 import { Suggestion } from "@shellcue/shared/internal";
-import {
-  executeCommand,
-  executeLoginShell,
-  SETTINGS,
-  getSetting,
-} from "@shellcue/api-bindings-wrappers";
-import { History } from "@shellcue/api-bindings";
+import { executeLoginShell } from "@shellcue/api-bindings-wrappers";
 import {
   AnnotatedCommand,
   HistoryEntry,
@@ -55,8 +49,28 @@ type HistorySource = {
 
 const historySources: Record<string, HistorySource> = {
   zsh: { entries: [] },
-  fig: { entries: [] },
-  customCommand: { entries: [] },
+};
+
+// Bumped on every load and clear so a load that finishes after a clear is dropped.
+let historyGeneration = 0;
+let historyRequested = false;
+
+// SETTINGS.HISTORY_MODE: unset or "off" means history is never read.
+export const isHistoryEnabled = (mode: unknown): boolean =>
+  mode === "show" || mode === "history_only";
+
+// The history toggle (Ctrl+R) swaps show <-> history only, history only <-> off; it never turns history on.
+export const effectiveHistoryMode = (
+  mode: unknown,
+  toggled: boolean,
+): "show" | "history_only" | "off" => {
+  if (mode === "show") {
+    return toggled ? "history_only" : "show";
+  }
+  if (mode === "history_only") {
+    return toggled ? "off" : "history_only";
+  }
+  return "off";
 };
 
 const indexArgumentValues = (
@@ -111,7 +125,10 @@ const indexArgumentValues = (
             },
           });
         } catch (err) {
-          historyLogger.error("Error walking subcommand:", err);
+          historyLogger.error(
+            "Error walking subcommand:",
+            (err as Error)?.name,
+          );
         }
       }
     }
@@ -156,7 +173,10 @@ export const loadHistorySource = async (
           command,
         }));
       } catch (err) {
-        historyLogger.warn("Error getting commands in history", err);
+        historyLogger.warn(
+          "Error getting commands in history",
+          (err as Error)?.name,
+        );
       }
       entryMap[text] = { text, commands };
 
@@ -219,82 +239,55 @@ export const loadHistorySource = async (
     try {
       indexArgumentValues(historyValueIndex, entry, index);
     } catch (err) {
-      historyLogger.warn({ err });
+      historyLogger.warn("Error indexing history", (err as Error)?.name);
     }
   });
 
   return { entries, historyValueIndex };
 };
 
-const loadFigHistory = async (): Promise<HistoryEntry[]> =>
-  History.query().then((history) =>
-    history.map(
-      (entry) =>
-        ({
-          text: entry.command,
-          context: {
-            cwd: entry.cwd,
-            shell: entry.shell,
-            exitCode: entry.exit_code,
-            terminalSession: entry.session_id,
-            time: entry.start_time,
-          },
-          commands: [],
-        }) as HistoryEntry,
-    ),
-  );
+export const clearHistory = () => {
+  historyGeneration += 1;
+  historyRequested = false;
+  historySources.zsh = { entries: [] };
+};
 
 export const loadHistory = async (aliases: AliasMap) => {
-  const loadHistoryCommand = async (
-    command: string,
-    shell?: string,
-  ): Promise<HistorySource> => {
-    let items: HistoryEntry[] = [];
-    try {
-      let history: string;
-      if (shell) {
-        history = await executeLoginShell({ command, shell });
-      } else {
-        history = (
-          await executeCommand({
-            command: "zsh",
-            args: ["-c", command],
-          })
-        ).stdout;
-      }
-      items = history
-        .split("\n")
-        .map((text) => ({ text, context: {}, commands: [] }));
-    } catch (err) {
-      historyLogger.error(err as Error);
-    }
-
-    const key = shell ?? "customCommand";
-    const start = performance.now();
-    const result = await loadHistorySource(items, aliases);
-    historyLogger.info("Got history entries", {
-      ...result,
-      key,
-      time: performance.now() - start,
+  historyGeneration += 1;
+  const generation = historyGeneration;
+  let items: HistoryEntry[] = [];
+  try {
+    // Only the newest 5000 entries, so the output cap can never cut off the newest.
+    const history = await executeLoginShell({
+      command: "fc -R; fc -ln -5000",
+      shell: "zsh",
     });
-    historySources[key] = result;
-    return result;
-  };
+    items = history
+      .split("\n")
+      .map((text) => ({ text, context: {}, commands: [] }));
+  } catch (_err) {
+    historyLogger.error("Could not read zsh history");
+  }
 
-  const entries = await loadFigHistory();
   const start = performance.now();
-  historySources.fig = await loadHistorySource(entries, aliases);
-  historyLogger.info("Got fig history", {
-    ...historySources.fig,
+  const result = await loadHistorySource(items, aliases);
+  if (generation !== historyGeneration) return;
+  historyLogger.info("Got history entries", {
+    count: result.entries.length,
     time: performance.now() - start,
   });
+  historySources.zsh = result;
+};
 
-  const command = getSetting<string>(SETTINGS.HISTORY_COMMAND);
-  if (command) {
-    loadHistoryCommand(command);
-  } else {
-    await loadHistoryCommand("fc -R; fc -ln 1", "zsh").catch(() => {});
+// Reads zsh history once when the history setting is on; forgets it when off.
+export const syncHistoryWithSetting = (mode: unknown) => {
+  if (!isHistoryEnabled(mode)) {
+    if (historyRequested) clearHistory();
+    return;
   }
+  if (historyRequested) return;
+  historyRequested = true;
+  loadHistory({}).catch(() => {});
 };
 
 const getFirstWord = (text: string) => text.split(" ", 1)[0] || "";
@@ -342,7 +335,6 @@ export const getHistoryArgSuggestions = (
         ...specAnnotations.slice(0, -1),
         { text: "", type },
       ]);
-      historyLogger.info({ result, type });
       if (result.type === type) {
         return (
           result.arg?.values
@@ -372,14 +364,8 @@ export const getHistoryArgSuggestions = (
 
   const allValues: Fig.TemplateSuggestion[] = [];
 
-  if (getSetting(SETTINGS.HISTORY_COMMAND)) {
-    allValues.push(...getValuesFromSource(historySources.customCommand));
-  } else if (shell in historySources) {
+  if (shell in historySources) {
     allValues.push(...getValuesFromSource(historySources[shell]));
-  }
-
-  if (allValues.length === 0) {
-    allValues.push(...getValuesFromSource(historySources.fig));
   }
 
   return allValues;
@@ -403,9 +389,7 @@ export const getFullHistorySuggestions = (
   const suggestions: string[] = [];
   const historyEntries: HistoryEntry[] = [];
 
-  if (getSetting(SETTINGS.HISTORY_COMMAND)) {
-    historyEntries.push(...historySources.customCommand.entries);
-  } else if (shell in historySources) {
+  if (shell in historySources) {
     historyEntries.push(...historySources[shell].entries);
   }
 

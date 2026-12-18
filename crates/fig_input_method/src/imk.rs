@@ -93,10 +93,8 @@ declare_class!(
             let client = client.unwrap();
             self.ivars().is_active.set(true);
 
-            let bundle_id = bundle_identifier(client);
-            info!("activated server: {:?}", bundle_id);
-
-            let terminal = Terminal::from_bundle_id(bundle_id.unwrap_or_default().as_str());
+            let terminal = Terminal::from_bundle_id(bundle_identifier(client).unwrap_or_default().as_str());
+            info!(supported_terminal = terminal.is_some(), "activated server");
 
             // Used to trigger input method enabled in Alacritty
             if matches!(terminal, Some(Terminal::Alacritty)) {
@@ -117,9 +115,9 @@ declare_class!(
         }
 
         #[method(deactivateServer:)]
-        fn deactivate_server(&self, client: Option<&AnyObject>) {
+        fn deactivate_server(&self, _client: Option<&AnyObject>) {
             self.ivars().is_active.set(false);
-            info!("deactivated server: {:?}", bundle_identifier(client.unwrap()));
+            info!("deactivated server");
         }
 
         #[method(handleCursorPositionRequest:)]
@@ -132,7 +130,7 @@ declare_class!(
                 let terminal = Terminal::from_bundle_id(bundle_id.as_deref().unwrap_or_default());
                 match terminal {
                     Some(term) if term.supports_macos_input_method() => {
-                        info!("Instance {bundle_id:?} is active, handling request");
+                        info!(terminal = %term, "Instance is active, handling request");
                         let mut rect: NSRect = NSRect {
                             origin: NSPoint { x: 0.0, y: 0.0 },
                             size: NSSize {
@@ -150,7 +148,7 @@ declare_class!(
                             Origin::BottomLeft,
                         );
 
-                        info!("Sending cursor position for {bundle_id:?}: {hook:?}");
+                        info!(terminal = %term, "Sending cursor position");
                         tokio::spawn(async {
                             match send_hook_to_socket(hook).await {
                                 Ok(_) => debug!("Sent hook successfully"),
@@ -159,7 +157,7 @@ declare_class!(
                         });
                     },
                     _ => {
-                        info!("Instance {bundle_id:?} is not a supported terminal, ignoring request");
+                        info!("Instance is not a supported terminal, ignoring request");
                     },
                 }
             }

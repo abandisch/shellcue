@@ -19,9 +19,10 @@ export const executeCommandTimeout = async (
   input: Fig.ExecuteCommandInput,
   timeout = 5000,
 ): Promise<Fig.ExecuteCommandOutput> => {
-  const command = [input.command, ...input.args].join(" ");
+  // Logs name the program only: arguments and output can carry typed text and file names.
+  const program = input.command;
   try {
-    logger.info(`About to run shell command '${command}'`);
+    logger.info(`About to run '${program}'`);
     const start = performance.now();
     const result = await withTimeout(
       Math.max(timeout, input.timeout ?? 0),
@@ -35,8 +36,9 @@ export const executeCommandTimeout = async (
       }),
     );
     const end = performance.now();
-    logger.info(`Result of shell command '${command}'`, {
-      result,
+    logger.info(`Ran '${program}'`, {
+      exitCode: result.exitCode,
+      stdoutLength: result.stdout.length,
       time: end - start,
     });
 
@@ -44,9 +46,7 @@ export const executeCommandTimeout = async (
     const cleanStderr = cleanOutput(result.stderr);
 
     if (result.exitCode !== 0) {
-      logger.warn(
-        `Command ${command} exited with exit code ${result.exitCode}: ${cleanStderr}`,
-      );
+      logger.warn(`'${program}' exited with exit code ${result.exitCode}`);
     }
     return {
       status: result.exitCode,
@@ -54,7 +54,7 @@ export const executeCommandTimeout = async (
       stderr: cleanStderr,
     };
   } catch (err) {
-    logger.error(`Error running shell command '${command}'`, { err });
+    logger.error(`Error running '${program}'`);
     throw err;
   }
 };

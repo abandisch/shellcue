@@ -43,6 +43,8 @@ pub enum AddressError {
     ZBusError(#[from] zbus::Error),
     #[error("No address found")]
     NoAddressFound,
+    #[error("Not a unix: address")]
+    NotUnixSocket,
 }
 
 /// Gets the D-Bus [zbus::Connection] to ibus-daemon.
@@ -132,6 +134,10 @@ async fn parse_address_from_file(fs: &Fs, path: impl AsRef<Path>) -> Result<Stri
 }
 
 async fn connect_to_bus_address(address: &str) -> Result<Connection, AddressError> {
+    // One unix: address only; a tcp: entry would carry IBus traffic over a network socket.
+    if !address.starts_with("unix:") || address.contains(';') {
+        return Err(AddressError::NotUnixSocket);
+    }
     Ok(ConnectionBuilder::address(address)?.build().await?)
 }
 
@@ -227,6 +233,16 @@ IBUS_DAEMON_PID=1424421"#,
             actual_address,
             "unix:abstract=/home/testuser/.cache/ibus/dbus-lO89nVNb,guid=bc4af0ed046ca788302207ed67083bdd"
         );
+    }
+
+    #[tokio::test]
+    async fn non_unix_ibus_address_is_refused() {
+        let err = connect_to_bus_address("tcp:host=127.0.0.1,port=1").await.unwrap_err();
+        assert!(matches!(err, AddressError::NotUnixSocket));
+        let err = connect_to_bus_address("unix:path=/nonexistent;tcp:host=127.0.0.1,port=1")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AddressError::NotUnixSocket));
     }
 
     #[tokio::test]

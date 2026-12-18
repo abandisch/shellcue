@@ -54,6 +54,7 @@ pub trait RemoteHookHandler {
         &mut self,
         intercepted_key: InterceptedKeyHook,
         session_id: Uuid,
+        figterm_state: &Arc<FigtermState>,
     ) -> Result<Option<clientbound::response::Response>, Self::Error>;
 
     /// This is not technically a hook, it is triggers by many other hooks and does not allow for a

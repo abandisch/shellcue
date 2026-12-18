@@ -32,11 +32,8 @@ fn timeouts(requested: Option<&ProtoDuration>) -> (Option<Duration>, Duration) {
 /// Programs only ever run inside the named, linked terminal session, never in this process.
 pub async fn run(request: RunProcessRequest, state: &FigtermState) -> RequestResult {
     debug!({
-        term_session =? request.terminal_session_id,
-        exe = request.executable,
-        args =? request.arguments,
-        cwd = request.working_directory(),
-        env =? request.env,
+        args = request.arguments.len(),
+        env = request.env.len(),
         timeout =? request.timeout,
     }, "Running command");
 

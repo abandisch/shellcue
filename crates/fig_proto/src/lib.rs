@@ -58,6 +58,9 @@ impl FigMessageType {
     }
 }
 
+/// Largest message body accepted; a longer length is refused before anything is allocated.
+pub const MAX_MESSAGE_LEN: usize = 16 * 1024 * 1024;
+
 /// A fig message
 ///
 /// The format of a fig message is:
@@ -93,6 +96,8 @@ pub enum FigMessageParseError {
     InvalidMessageType([u8; 8]),
     #[error("failed to convert int: {0}")]
     TryFromInt(#[from] TryFromIntError),
+    #[error("message body of {0} bytes is over the limit of {} bytes", MAX_MESSAGE_LEN)]
+    TooLarge(usize),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -200,6 +205,9 @@ impl FigMessage {
         }
 
         let len: usize = src.get_u64().try_into()?;
+        if len > MAX_MESSAGE_LEN {
+            return Err(FigMessageParseError::TooLarge(len));
+        }
 
         if src.remaining() < len {
             return Err(FigMessageParseError::Incomplete(
@@ -360,5 +368,29 @@ mod tests {
         let decoded_message: local::LocalMessage = msg.decode().unwrap();
 
         assert_eq!(message, decoded_message);
+    }
+
+    fn frame_header(len: u64) -> Vec<u8> {
+        let mut frame = b"\x1b@fig-pbuf".to_vec();
+        frame.extend_from_slice(&len.to_be_bytes());
+        frame
+    }
+
+    #[test]
+    fn parse_refuses_a_body_over_the_limit() {
+        let over = u64::try_from(MAX_MESSAGE_LEN).unwrap() + 1;
+        assert!(matches!(
+            FigMessage::parse(&mut frame_header(over).as_slice()),
+            Err(FigMessageParseError::TooLarge(_))
+        ));
+        assert!(matches!(
+            FigMessage::parse(&mut frame_header(u64::MAX).as_slice()),
+            Err(FigMessageParseError::TooLarge(_) | FigMessageParseError::TryFromInt(_))
+        ));
+        let limit = u64::try_from(MAX_MESSAGE_LEN).unwrap();
+        assert!(matches!(
+            FigMessage::parse(&mut frame_header(limit).as_slice()),
+            Err(FigMessageParseError::Incomplete(FigMessageComponent::Body, _))
+        ));
     }
 }

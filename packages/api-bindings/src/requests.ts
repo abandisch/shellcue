@@ -9,9 +9,6 @@ import {
   GetSettingsPropertyRequest,
   GetSettingsPropertyRequestSchema,
   GetSettingsPropertyResponse,
-  HistoryQueryRequest,
-  HistoryQueryRequestSchema,
-  HistoryQueryResponse,
   InsertTextRequest,
   InsertTextRequestSchema,
   NotificationRequest,
@@ -168,35 +165,6 @@ export async function sendRunProcessRequest(
             reject(
               Error(
                 `Invalid response '${response?.case}' for 'RunProcessRequest'`,
-              ),
-            );
-        }
-      },
-    );
-  });
-}
-
-export async function sendHistoryQueryRequest(
-  request: Omit<HistoryQueryRequest, "$typeName" | "$unknown">,
-): Promise<HistoryQueryResponse> {
-  return new Promise((resolve, reject) => {
-    sendMessage(
-      {
-        case: "historyQueryRequest",
-        value: create(HistoryQueryRequestSchema, request),
-      },
-      (response) => {
-        switch (response?.case) {
-          case "historyQueryResponse":
-            resolve(response.value);
-            break;
-          case "error":
-            reject(Error(response.value));
-            break;
-          default:
-            reject(
-              Error(
-                `Invalid response '${response?.case}' for 'HistoryQueryRequest'`,
               ),
             );
         }

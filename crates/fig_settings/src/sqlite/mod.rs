@@ -26,8 +26,20 @@ const STATE_TABLE_NAME: &str = "state";
 pub static DATABASE: LazyLock<Result<Db, DbOpenError>> = LazyLock::new(|| {
     let db = Db::new().map_err(|e| DbOpenError(e.to_string()))?;
     db.migrate().map_err(|e| DbOpenError(e.to_string()))?;
+    if let Ok(data_dir) = fig_data_dir() {
+        remove_legacy_history_file(&data_dir);
+    }
     Ok(db)
 });
+
+/// Earlier versions appended every command to this file; ShellCue keeps no command history.
+fn remove_legacy_history_file(data_dir: &Path) {
+    match std::fs::remove_file(data_dir.join("history")) {
+        Ok(()) => info!("Removed the legacy command history file"),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
+        Err(err) => tracing::warn!(%err, "Failed to remove the legacy command history file"),
+    }
+}
 
 pub fn database() -> Result<&'static Db, DbOpenError> {
     match DATABASE.as_ref() {
@@ -60,8 +72,12 @@ const MIGRATIONS: &[Migration] = migrations![
     "001_history_table",
     "002_drop_history_in_ssh_docker",
     "003_improved_history_timing",
-    "004_state_table"
+    "004_state_table",
+    "005_drop_history_table"
 ];
+
+/// The migration that drops old command history; its freed pages are vacuumed once, when it runs.
+const DROP_HISTORY_MIGRATION: &str = "005_drop_history_table";
 
 #[derive(Debug, Clone)]
 pub struct Db {
@@ -114,6 +130,7 @@ impl Db {
         let transaction = conn.transaction()?;
 
         let max_version = max_migration_version(&transaction);
+        let mut dropped_history = false;
 
         for (version, migration) in MIGRATIONS.iter().enumerate() {
             if has_migration(&transaction, version, max_version)? {
@@ -130,10 +147,17 @@ impl Db {
                 "INSERT INTO migrations (version, migration_time) VALUES (?1, strftime('%s', 'now'));",
                 params![version],
             )?;
+
+            dropped_history |= migration.name == DROP_HISTORY_MIGRATION;
         }
 
         // commit the transaction
         transaction.commit()?;
+
+        // VACUUM cannot run inside a transaction; on failure SQLite reuses the freed pages later.
+        if dropped_history {
+            conn.execute_batch("VACUUM").ok();
+        }
 
         Ok(())
     }
@@ -321,6 +345,77 @@ mod tests {
         // assert migration count is correct
         let max_migration = max_migration_version(&&*db.pool.get().unwrap());
         assert_eq!(max_migration, Some(MIGRATIONS.len() as i64 - 1));
+    }
+
+    fn has_table(db: &Db, name: &str) -> bool {
+        let conn = db.pool.get().unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .unwrap();
+        count > 0
+    }
+
+    fn db_with_history() -> Db {
+        let db = Db::mock();
+        {
+            let conn = db.pool.get().unwrap();
+            for (version, migration) in MIGRATIONS.iter().enumerate().take(5) {
+                conn.execute_batch(migration.sql).unwrap();
+                conn.execute(
+                    "INSERT INTO migrations (version, migration_time) VALUES (?1, strftime('%s', 'now'));",
+                    params![version],
+                )
+                .unwrap();
+            }
+            conn.execute("INSERT INTO history (command) VALUES ('secret command')", [])
+                .unwrap();
+            conn.execute("INSERT INTO history (command) VALUES (?1)", ["x".repeat(20_000)])
+                .unwrap();
+        }
+        db
+    }
+
+    #[test]
+    fn migrate_drops_history_table_left_by_earlier_versions() {
+        let db = db_with_history();
+        assert!(has_table(&db, "history"));
+
+        db.migrate().unwrap();
+
+        assert!(!has_table(&db, "history"));
+        assert!(has_table(&db, "state"));
+    }
+
+    #[test]
+    fn dropping_history_leaves_no_free_pages() {
+        let db = db_with_history();
+        db.migrate().unwrap();
+
+        let conn = db.pool.get().unwrap();
+        let free_pages: i64 = conn.query_row("PRAGMA freelist_count", [], |row| row.get(0)).unwrap();
+        assert_eq!(free_pages, 0);
+    }
+
+    #[test]
+    fn fresh_database_has_no_history_table() {
+        assert!(!has_table(&mock(), "history"));
+    }
+
+    #[test]
+    fn legacy_history_file_is_removed_quietly() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let file = tempdir.path().join("history");
+        std::fs::write(&file, "- command: secret\n").unwrap();
+
+        remove_legacy_history_file(tempdir.path());
+        assert!(!file.exists());
+
+        remove_legacy_history_file(tempdir.path());
+        assert!(!file.exists());
     }
 
     #[test]

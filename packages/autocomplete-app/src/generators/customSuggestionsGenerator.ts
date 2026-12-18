@@ -6,6 +6,7 @@ import {
   GeneratorContext,
   haveContextForGenerator,
 } from "./helpers";
+import { withWholeNameListing } from "./directoryListing";
 
 export async function getCustomSuggestions(
   generator: Fig.Generator,
@@ -34,7 +35,7 @@ export async function getCustomSuggestions(
       generator,
       context,
       () =>
-        generator.custom!(tokenArray, executeCommand, {
+        generator.custom!(tokenArray, withWholeNameListing(executeCommand), {
           currentWorkingDirectory,
           currentProcess,
           sshPrefix: "",
@@ -47,7 +48,10 @@ export async function getCustomSuggestions(
 
     return result.map((name) => ({ ...name, type: name.type || "arg" }));
   } catch (e) {
-    logger.error("we had an error with the custom function generator", e);
+    logger.error(
+      "we had an error with the custom function generator",
+      (e as Error)?.name,
+    );
 
     return [];
   }

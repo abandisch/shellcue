@@ -113,7 +113,7 @@ const sendTextToTerminal = (
   const finalStringToInsert =
     "\b".repeat(numBackspaces) + valToInsert + moveCursor;
 
-  logger.info(`inserting: ${finalStringToInsert}`);
+  logger.info("inserting", { length: finalStringToInsert.length });
 
   Shell.insert(
     finalStringToInsert,
@@ -157,8 +157,10 @@ const insertString = (
 const escapeName = (name: string, item: Suggestion, startsWord: boolean) => {
   const isFolder = item.type === "folder";
   // A spec's own "~" or "~/..." is meant to expand.
-  if (!item.fromGenerator && (name === "~" || name.startsWith("~/"))) {
-    return `~${escapeInsertion(name.slice(1), isFolder)}`;
+  if (!item.fromGenerator && name === "~") return name;
+  // Bash and zsh expand "~" only when nothing up to the first "/" is quoted.
+  if (!item.fromGenerator && name.startsWith("~/")) {
+    return `~/${escapeInsertion(name.slice(2), isFolder)}`;
   }
   const isFileOrFolder = item.type === "file" || isFolder;
   // A path starting with "-" would be read as an option.

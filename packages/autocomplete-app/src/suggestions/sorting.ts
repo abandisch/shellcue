@@ -13,6 +13,42 @@ const recencyIndex: Index = JSON.parse(
   localStorage.getItem("term_frequency_index_fig_only_recency") || "{}",
 );
 
+// Bounds what is kept about inserted names; the least recently used go first.
+export const MAX_INDEXED_COMMANDS = 100;
+export const MAX_INDEXED_NAMES = 100;
+
+// A loop, not a spread: a large stored index would exceed the argument limit.
+const lastUsed = (cmd: string) => {
+  let latest = 0;
+  for (const used of Object.values(recencyIndex[cmd] || {})) {
+    if (used > latest) latest = used;
+  }
+  return latest;
+};
+
+const capIndexes = (cmd: string) => {
+  const names = Object.keys(recencyIndex[cmd]);
+  if (names.length > MAX_INDEXED_NAMES) {
+    names
+      .sort((a, b) => recencyIndex[cmd][b] - recencyIndex[cmd][a])
+      .slice(MAX_INDEXED_NAMES)
+      .forEach((name) => {
+        delete recencyIndex[cmd][name];
+        delete frequencyIndex[cmd][name];
+      });
+  }
+  const cmds = Object.keys(recencyIndex);
+  if (cmds.length > MAX_INDEXED_COMMANDS) {
+    cmds
+      .sort((a, b) => lastUsed(b) - lastUsed(a))
+      .slice(MAX_INDEXED_COMMANDS)
+      .forEach((old) => {
+        delete recencyIndex[old];
+        delete frequencyIndex[old];
+      });
+  }
+};
+
 // This function is called every time a user does an autocomplete command
 export const updateAutocompleteIndexFromUserInsert = (
   cmd: string,
@@ -32,6 +68,7 @@ export const updateAutocompleteIndexFromUserInsert = (
     ...recencyIndexCmd,
     [param]: Date.now(),
   };
+  capIndexes(cmd);
 
   // Update frequency index
   localStorage.setItem(
