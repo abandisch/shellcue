@@ -206,6 +206,7 @@ mod tests {
     #[test]
     fn checks_the_owner() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
         let metadata = std::fs::symlink_metadata(dir.path()).unwrap();
         assert!(check_dir_metadata(&metadata, current_uid()).is_ok());
         assert!(check_dir_metadata(&metadata, current_uid().wrapping_add(1)).is_err());
