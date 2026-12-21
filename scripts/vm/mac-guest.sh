@@ -663,7 +663,7 @@ step_specs() {
     printf '    index.json sha256: %s\n' "$(sha256_of "$out/index.json")"
     tree="$(tree_sha256 "$out")"
     [[ -n "$tree" ]] || die "cannot hash the files under $out"
-    printf '    tree sha256 (sha256 of the sorted per-file sha256 list; the Linux VM prints the same figure): %s\n' "$tree"
+    printf '    tree sha256 (sha256 of the sorted per-file sha256 list; the Linux VM prints another figure, because each OS has its own spec for the shellcue command): %s\n' "$tree"
     write_stamp specs
 }
 
