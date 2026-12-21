@@ -646,7 +646,6 @@ pub fn build_autocomplete(
             warn!(%url, "Autocomplete window new window blocked");
             false
         })
-        .with_clipboard(true)
         .with_hotkeys_zoom(true)
         .with_accept_first_mouse(true);
 

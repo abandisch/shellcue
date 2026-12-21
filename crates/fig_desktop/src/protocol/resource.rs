@@ -5,7 +5,10 @@ use std::sync::Arc;
 
 use fig_os_shim::Context;
 use tracing::info;
-use wry::http::header::CONTENT_TYPE;
+use wry::http::header::{
+    CONTENT_SECURITY_POLICY,
+    CONTENT_TYPE,
+};
 use wry::http::{
     Request,
     Response,
@@ -28,12 +31,22 @@ fn relativize(path: &Path) -> &Path {
 
 pub trait Scope {
     const PATH: &'static str;
+    const CSP: &'static str;
 }
 
 pub struct Autocomplete;
 
 impl Scope for Autocomplete {
     const PATH: &'static str = "autocomplete";
+    const CSP: &'static str = crate::webview::autocomplete::CSP;
+}
+
+fn ok_response(mime: &str, content: Vec<u8>, csp: &str) -> anyhow::Result<Response<Cow<'static, [u8]>>> {
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, mime)
+        .header(CONTENT_SECURITY_POLICY, csp)
+        .body(content.into())?)
 }
 
 /// handle `qcliresource://localhost/`
@@ -111,8 +124,21 @@ pub async fn handle<S: Scope>(
         },
     };
 
-    Ok(Response::builder()
-        .status(StatusCode::OK)
-        .header(CONTENT_TYPE, mime)
-        .body(content.into())?)
+    ok_response(mime, content, S::CSP)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resources_carry_the_scope_csp() {
+        let html = b"<html></html>".to_vec();
+        let response = ok_response(mime::TEXT_HTML_UTF_8.as_ref(), html, Autocomplete::CSP).unwrap();
+        let headers = response.headers();
+        assert_eq!(headers[CONTENT_SECURITY_POLICY], crate::webview::autocomplete::CSP);
+        assert_eq!(headers.get_all(CONTENT_SECURITY_POLICY).iter().count(), 1);
+        assert_eq!(headers[CONTENT_TYPE], "text/html; charset=utf-8");
+        assert_eq!(response.status(), StatusCode::OK);
+    }
 }

@@ -19,6 +19,7 @@ ICONS_OUT="$HOME/shellcue-icons"
 LOCK_DIR="$HOME/.shellcue-guest.lock"
 STAMPS="$SRC/build/stamps"
 OUT="$SRC/build/linux"
+NOTICES="$SRC/build/notices"
 # Written by tools when sudo needs a password; the owner runs it in the VM's own Terminal.
 APT_SCRIPT="$HOME/shellcue-apt.sh"
 PROGRAMS="fig_desktop:shellcue-desktop q_cli:shellcue figterm:shellcue-term"
@@ -67,6 +68,7 @@ Runs inside the ShellCue build VM. Steps:
   lock                     refresh Cargo.lock (cargo update --workspace, then CARGO_MOVES) and pnpm-lock.yaml (lockfile-only); print what changed
   fetch                    cargo fetch --locked and pnpm install --frozen-lockfile --ignore-scripts
   web                      pnpm run build, then a release build of the GNOME Shell extension, then pnpm run test:ci
+                           and the tests of the licence-notices generator
   specs                    fetch the specs repo at the commit in packages/spec-compiler/SPECS_COMMIT and compile it
                            into ~/shellcue/build/specs; needs 'fetch' first (nothing from the specs repo is installed or run)
   icons [check]            generate the PNG and ICNS icons from artwork/*.svg into ~/shellcue-icons (outside the checkout)
@@ -75,7 +77,8 @@ Runs inside the ShellCue build VM. Steps:
   rust-test                cargo test --locked --no-fail-fast --workspace --lib --bins --test '*' --exclude fig_desktop-fuzz,
                            with SSH_CLIENT, SSH_CONNECTION and SSH_TTY unset
   build                    cargo build --locked --release of the three programs (desktop app, CLI, terminal wrapper)
-  bundle                   stage them with the popup page, the specs and the GNOME Shell extension and make the Debian
+  bundle                   write the third-party licence notices (it stops if a shipped package has no usable licence),
+                           stage the programs with them, the popup page, the specs and the GNOME Shell extension and make the Debian
                            package with dpkg-deb, in
                            ~/shellcue/build/linux; web, specs and build must have succeeded at the checked-out commit
   info                     OS, arch, tool versions, disk free, checked-out commit, git status
@@ -743,6 +746,7 @@ step_web() {
     run_part build pnpm run build
     run_part extension build_extension
     run_part test:ci pnpm run test:ci
+    run_part notices-test node --test scripts/notices/generate.test.mjs
     end_parts
     write_stamp web
 }
@@ -954,6 +958,7 @@ stage_deb() {
     copy_plain_tree packages/autocomplete-app/dist "$share/shellcue/autocomplete"
     [[ -f build/specs/index.json ]] || die "build/specs/index.json is missing; run the 'specs' step"
     copy_plain_tree build/specs "$share/shellcue/specs"
+    copy_plain_file "$NOTICES/THIRD-PARTY-NOTICES.txt" "$share/doc/shellcue/THIRD-PARTY-NOTICES.txt" 0644
     stage_extension "$share/gnome-shell/extensions/$GNOME_EXT_UUID"
     chmod -R u=rwX,go=rX -- "$stage"
 
@@ -970,12 +975,31 @@ stage_deb() {
     grep -qx "Architecture: $arch" "$control" || die "$control has no line 'Architecture: $arch'"
 }
 
+# The licence notices of every third-party package that ends up in the shipped files; the generator fails
+# closed, so a package with no usable licence stops the bundle. It reads the fetched crates and node_modules.
+make_notices() {
+    local triple out="$NOTICES/THIRD-PARTY-NOTICES.txt"
+    triple="$(host_triple)"
+    [[ "$NOTICES" == "$HOME/shellcue/build/notices" ]] || die "refusing to clear an unexpected output folder: $NOTICES"
+    rm -rf -- "$NOTICES"
+    mkdir -p -- "$NOTICES"
+    printf -- '--> third-party licence notices for %s\n' "$triple"
+    cargo metadata --format-version 1 --locked --offline --filter-platform "$triple" > "$NOTICES/cargo-metadata.json"
+    pnpm licenses list --json --filter "@shellcue/autocomplete-app..." --filter "@shellcue/spec-compiler" > "$NOTICES/pnpm-licenses.json"
+    node scripts/notices/generate.mjs --cargo-metadata "$NOTICES/cargo-metadata.json" \
+        --pnpm-licenses "$NOTICES/pnpm-licenses.json" --out "$out"
+    [[ -f "$out" && ! -L "$out" && -s "$out" ]] || die "$out was not written"
+    printf '    notices: %s lines, sha256 %s\n' "$(wc -l < "$out" | tr -d ' ')" "$(sha256_of "$out")"
+}
+
 step_bundle() {
     require_no_args "$@"
+    load_env
     enter_src
     require_clean_tree
     check_no_host_mounts
     require_stamps web specs build
+    make_notices
     local version arch name stage deb sum
     version="$(workspace_version)"
     arch="$(dpkg --print-architecture)"

@@ -1,4 +1,5 @@
 pub mod accessibility_wait;
+pub mod atomic_file;
 pub mod directories;
 mod install_method;
 pub mod manifest;
@@ -28,7 +29,6 @@ pub use open::{
     open_url_async,
 };
 pub use process_info::get_parent_process_exe;
-use rand::Rng;
 pub use shell::Shell;
 pub use terminal::Terminal;
 use thiserror::Error;
@@ -76,22 +76,6 @@ impl std::fmt::Display for UnknownDesktopErrContext {
         write!(f, "XDG_SESSION_DESKTOP: `{}`, ", self.xdg_session_desktop)?;
         write!(f, "GDMSESSION: `{}`", self.gdm_session)
     }
-}
-
-/// Returns a random 64 character hex string
-///
-/// # Example
-///
-/// ```
-/// use fig_util::gen_hex_string;
-///
-/// let hex = gen_hex_string();
-/// assert_eq!(hex.len(), 64);
-/// ```
-pub fn gen_hex_string() -> String {
-    let mut buf = [0u8; 32];
-    rand::rng().fill(&mut buf);
-    hex::encode(buf)
 }
 
 pub fn search_xdg_data_dirs(ext: impl AsRef<std::path::Path>) -> Option<PathBuf> {
@@ -171,12 +155,6 @@ mod tests {
         assert_eq!(partitioned_compare("1.2.3", "1.2.2", '.'), Ordering::Greater);
         assert_eq!(partitioned_compare("4-a-b", "4-a-c", '-'), Ordering::Less);
         assert_eq!(partitioned_compare("0?0?0", "0?0", '?'), Ordering::Greater);
-    }
-
-    #[test]
-    fn test_gen_hex_string() {
-        let hex = gen_hex_string();
-        assert_eq!(hex.len(), 64);
     }
 
     #[test]

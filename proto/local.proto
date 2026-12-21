@@ -47,7 +47,6 @@ message Hook {
     PostExecHook post_exec = 104;
     KeyboardFocusChangedHook keyboard_focus_changed = 105;
     TmuxPaneChangedHook tmux_pane_changed = 106;
-    CallbackHook callback = 108;
     IntegrationReadyHook integration_ready = 109;
     HideHook hide = 110;
     EventHook event = 111;
@@ -59,7 +58,8 @@ message Hook {
     ClearAutocompleteCacheHook clear_autocomplete_cache = 117;
   }
 
-  reserved 107;
+  reserved 107, 108;
+  reserved "callback";
 }
 
 // == Commands ==
@@ -187,12 +187,6 @@ message KeyboardFocusChangedHook {
 
 message TmuxPaneChangedHook {
   int32 pane_identifier = 1;
-}
-
-message CallbackHook {
-  string handler_id = 1;
-  string filepath = 2;
-  string exit_code = 3;
 }
 
 message IntegrationReadyHook {

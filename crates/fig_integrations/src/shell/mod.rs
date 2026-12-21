@@ -1,14 +1,17 @@
-use std::fs::File;
-use std::io::{
-    ErrorKind,
-    Write,
+use std::io::ErrorKind;
+use std::path::{
+    Path,
+    PathBuf,
 };
-use std::path::PathBuf;
 
 use async_trait::async_trait;
 use cfg_if::cfg_if;
 use clap::ValueEnum;
 use fig_os_shim::Env;
+use fig_util::atomic_file::{
+    FileMode,
+    replace_file,
+};
 use fig_util::{
     CLI_BINARY_NAME,
     PRODUCT_NAME,
@@ -333,9 +336,23 @@ impl DotfileShellIntegration {
         Ok(Regex::new(&regex)?)
     }
 
-    fn remove_from_text(&self, text: impl Into<String>, when: When) -> Result<String> {
-        let text: String = text.into();
-        Ok(self.source_regex(when, false)?.replace_all(&text, "").into())
+    /// Matches exactly the bytes install adds: a post block ending the file takes the one `\n`
+    /// install put before it; a post block elsewhere takes a blank line before it, never a line end.
+    fn removal_regex(&self, when: When) -> Result<regex::bytes::Regex> {
+        let block = format!(
+            r#"(?:{}\n)?{}\n?"#,
+            regex::escape(&self.description(when)),
+            regex::escape(&self.source_text(when)?),
+        );
+        let regex = match when {
+            When::Pre => block,
+            When::Post => format!(r#"(?:\n?{block}\z|(?m:^\n)?{block})"#),
+        };
+        Ok(regex::bytes::Regex::new(&regex)?)
+    }
+
+    fn remove_from_text(&self, text: &[u8], when: When) -> Result<Vec<u8>> {
+        Ok(self.removal_regex(when)?.replace_all(text, &b""[..]).into_owned())
     }
 
     fn matches_text(&self, text: &str, when: When) -> Result<()> {
@@ -360,13 +377,18 @@ impl DotfileShellIntegration {
         Ok(())
     }
 
-    fn read_dotfile(&self) -> Result<String> {
+    fn read_dotfile_bytes(&self) -> Result<Vec<u8>> {
         let dotfile = self.dotfile_path();
-        match std::fs::read_to_string(&dotfile).with_path(&dotfile) {
+        match std::fs::read(&dotfile).with_path(&dotfile) {
             Ok(contents) => Ok(contents),
             Err(Error::Io(err)) if err.kind() == ErrorKind::NotFound => Err(Error::FileDoesNotExist(dotfile.into())),
             Err(err) => Err(err),
         }
+    }
+
+    /// Lossy is enough for detection: the blocks are ASCII, so no replaced byte can be part of one.
+    fn read_dotfile(&self) -> Result<String> {
+        Ok(String::from_utf8_lossy(&self.read_dotfile_bytes()?).into_owned())
     }
 
     /// The ignore marker is not a block, so a dotfile carrying only the marker has none.
@@ -391,44 +413,67 @@ impl DotfileShellIntegration {
     }
 
     async fn install_inner(&self) -> Result<()> {
-        let dotfile = self.dotfile_path();
-        let mut contents = if dotfile.exists() {
-            backup_file(&dotfile, fig_util::directories::utc_backup_dir().ok())?;
-            self.uninstall().await?;
-            std::fs::read_to_string(&dotfile)?
-        } else {
-            String::new()
-        };
-
-        let original_contents = contents.clone();
-
         if self.pre {
             self.script_integration(When::Pre)?.install().await?;
+        }
+        if self.post {
+            self.script_integration(When::Post)?.install().await?;
+        }
+        self.write_blocks(&fig_util::directories::utc_backup_dir()?)
+    }
+
+    /// The dotfile's bytes, empty when it does not exist.
+    fn read_dotfile_or_empty(&self) -> Result<Vec<u8>> {
+        match self.read_dotfile_bytes() {
+            Err(Error::FileDoesNotExist(_)) => Ok(Vec::new()),
+            result => result,
+        }
+    }
+
+    fn without_blocks(&self, text: &[u8]) -> Result<Vec<u8>> {
+        let mut contents = text.to_vec();
+        if self.pre {
+            contents = self.remove_from_text(&contents, When::Pre)?;
+        }
+        if self.post {
+            contents = self.remove_from_text(&contents, When::Post)?;
+        }
+        Ok(contents)
+    }
+
+    /// Leaves the dotfile with one pre block first and one post block last.
+    fn write_blocks(&self, backup_dir: &Path) -> Result<()> {
+        let original_contents = self.read_dotfile_or_empty()?;
+        let mut contents = self.without_blocks(&original_contents)?;
+
+        if self.pre {
             let (shebang, post_shebang) = split_shebang(&contents);
-            contents = format!(
-                "{}{}\n{}\n{}",
-                shebang,
-                self.description(When::Pre),
-                self.source_text(When::Pre)?,
-                post_shebang,
-            );
+            let block = format!("{}\n{}\n", self.description(When::Pre), self.source_text(When::Pre)?);
+            contents = [shebang, block.as_bytes(), post_shebang].concat();
         }
 
         if self.post {
-            self.script_integration(When::Post)?.install().await?;
-            contents = format!(
-                "{}\n{}\n{}\n",
-                contents,
-                self.description(When::Post),
-                self.source_text(When::Post)?,
-            );
+            let block = format!("\n{}\n{}\n", self.description(When::Post), self.source_text(When::Post)?);
+            contents.extend_from_slice(block.as_bytes());
         }
 
-        if contents.ne(&original_contents) {
-            let mut file = File::create(&dotfile).with_path(self.path())?;
-            file.write_all(contents.as_bytes())?;
+        self.replace_dotfile(&original_contents, &contents, backup_dir)
+    }
+
+    fn remove_blocks(&self, backup_dir: &Path) -> Result<()> {
+        let original_contents = self.read_dotfile_or_empty()?;
+        let contents = self.without_blocks(&original_contents)?;
+        self.replace_dotfile(&original_contents, &contents, backup_dir)
+    }
+
+    /// Unchanged content is never written; changed content is backed up first.
+    fn replace_dotfile(&self, original_contents: &[u8], contents: &[u8], backup_dir: &Path) -> Result<()> {
+        if contents == original_contents {
+            return Ok(());
         }
-        Ok(())
+        let dotfile = self.dotfile_path();
+        backup_file(&dotfile, Some(backup_dir))?;
+        replace_file(&dotfile, contents, FileMode::KeepOr(0o644)).with_path(&dotfile)
     }
 }
 
@@ -453,23 +498,7 @@ impl Integration for DotfileShellIntegration {
     }
 
     async fn uninstall(&self) -> Result<()> {
-        let dotfile = self.dotfile_path();
-        if dotfile.exists() {
-            let mut contents = std::fs::read_to_string(&dotfile)?;
-
-            if self.pre {
-                contents = self.remove_from_text(&contents, When::Pre)?;
-            }
-
-            if self.post {
-                contents = self.remove_from_text(&contents, When::Post)?;
-            }
-
-            contents = contents.trim().to_string();
-            contents.push('\n');
-
-            std::fs::write(&dotfile, contents.as_bytes()).with_path(self.path())?;
-        }
+        self.remove_blocks(&fig_util::directories::utc_backup_dir()?)?;
 
         if self.pre {
             self.script_integration(When::Pre)?.uninstall().await?;
@@ -532,14 +561,14 @@ fn strip_comments(contents: &str) -> String {
 
 /// Splits the line containing the shebang (if any) with the rest of the string.
 /// If the shebang exists, the newline is included. Otherwise, an empty slice is returned.
-fn split_shebang(contents: &str) -> (&str, &str) {
-    if contents.starts_with("#!") {
-        match contents.find('\n') {
+fn split_shebang(contents: &[u8]) -> (&[u8], &[u8]) {
+    if contents.starts_with(b"#!") {
+        match contents.iter().position(|&byte| byte == b'\n') {
             Some(i) => (&contents[..i + 1], &contents[i + 1..]),
-            None => ("", contents),
+            None => (&contents[..0], contents),
         }
     } else {
-        ("", contents)
+        (&contents[..0], contents)
     }
 }
 
@@ -605,16 +634,20 @@ mod test {
         let with_shebang_no_lf = format!("{}{}", shebang, contents);
         let without_shebang = contents;
         assert_eq!(
-            (format!("{shebang}\n").as_str(), contents),
-            split_shebang(&with_shebang),
+            (format!("{shebang}\n").as_bytes(), contents.as_bytes()),
+            split_shebang(with_shebang.as_bytes()),
             "split with shebang and linefeed"
         );
         assert_eq!(
-            ("", format!("{shebang}{contents}").as_str()),
-            split_shebang(&with_shebang_no_lf),
+            (&b""[..], format!("{shebang}{contents}").as_bytes()),
+            split_shebang(with_shebang_no_lf.as_bytes()),
             "split with shebang and no linefeed"
         );
-        assert_eq!(("", contents), split_shebang(without_shebang), "split with no shebang");
+        assert_eq!(
+            (&b""[..], contents.as_bytes()),
+            split_shebang(without_shebang.as_bytes()),
+            "split with no shebang"
+        );
     }
 
     // Only the path matters: these tests never read or write the dotfile.
@@ -637,16 +670,16 @@ mod test {
     fn remove_from_text_strips_pre_block() {
         let integration = zshrc_integration();
         let text = format!("echo before\n{}echo after\n", block(&integration, When::Pre));
-        let removed = integration.remove_from_text(text.as_str(), When::Pre).unwrap();
-        assert_eq!(removed, "echo before\necho after\n");
+        let removed = integration.remove_from_text(text.as_bytes(), When::Pre).unwrap();
+        assert_eq!(removed, b"echo before\necho after\n");
     }
 
     #[test]
     fn remove_from_text_strips_post_block() {
         let integration = zshrc_integration();
         let text = format!("echo before\n{}echo after\n", block(&integration, When::Post));
-        let removed = integration.remove_from_text(text.as_str(), When::Post).unwrap();
-        assert_eq!(removed, "echo before\necho after\n");
+        let removed = integration.remove_from_text(text.as_bytes(), When::Post).unwrap();
+        assert_eq!(removed, b"echo before\necho after\n");
     }
 
     #[test]
@@ -690,7 +723,190 @@ mod test {
         let text = format!("{old_marker}\n{old_source}\necho user\n");
         let result = integration.matches_text(&text, When::Pre);
         assert!(matches!(result, Err(Error::NotInstalled(_))));
-        assert_eq!(integration.remove_from_text(text.as_str(), When::Pre).unwrap(), text);
+        assert_eq!(integration.remove_from_text(text.as_bytes(), When::Pre).unwrap(), text.as_bytes());
+    }
+
+    struct DotfileFixture {
+        _tempdir: tempfile::TempDir,
+        integration: DotfileShellIntegration,
+        backup_dir: PathBuf,
+    }
+
+    // Everything lives under a fresh temp dir; the script files are never touched.
+    fn dotfile_fixture() -> DotfileFixture {
+        use std::os::unix::fs::PermissionsExt;
+        let tempdir = tempfile::tempdir().unwrap();
+        let home = tempdir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        DotfileFixture {
+            integration: DotfileShellIntegration {
+                dotfile_directory: home,
+                ..zshrc_integration()
+            },
+            backup_dir: tempdir.path().join("backups"),
+            _tempdir: tempdir,
+        }
+    }
+
+    fn write_mode(path: &Path, contents: &[u8], mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, contents).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn remove_blocks_leaves_unchanged_file_alone() {
+        use std::os::unix::fs::MetadataExt;
+        let fixture = dotfile_fixture();
+        let path = fixture.integration.dotfile_path();
+        let text = b"echo user   \n\n\n  \t\n";
+        write_mode(&path, text, 0o644);
+        let before = std::fs::metadata(&path).unwrap();
+
+        fixture.integration.remove_blocks(&fixture.backup_dir).unwrap();
+
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), text);
+        assert_eq!(after.ino(), before.ino(), "file was not replaced");
+        assert_eq!(after.mtime_nsec(), before.mtime_nsec());
+        assert!(!fixture.backup_dir.exists(), "nothing changed, so no backup");
+    }
+
+    #[test]
+    fn remove_blocks_changes_only_the_blocks_and_backs_up() {
+        let fixture = dotfile_fixture();
+        let integration = &fixture.integration;
+        let path = integration.dotfile_path();
+        let user = b"#!/bin/zsh\n\n  echo user  \n\n\t\n\xff\xfe raw\n\n";
+        write_mode(&path, user, 0o640);
+        integration.write_blocks(&fixture.backup_dir).unwrap();
+        let installed = std::fs::read(&path).unwrap();
+        assert_ne!(installed, user);
+        assert!(installed.starts_with(b"#!/bin/zsh\n"));
+        assert_eq!(std::fs::read(fixture.backup_dir.join(".zshrc")).unwrap(), user);
+        std::fs::remove_dir_all(&fixture.backup_dir).unwrap();
+
+        integration.remove_blocks(&fixture.backup_dir).unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), user, "byte-for-byte round trip");
+        assert_eq!(std::fs::read(fixture.backup_dir.join(".zshrc")).unwrap(), installed);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+        }
+    }
+
+    #[test]
+    fn write_blocks_is_idempotent_and_detected() {
+        let fixture = dotfile_fixture();
+        let integration = &fixture.integration;
+        let path = integration.dotfile_path();
+        integration.write_blocks(&fixture.backup_dir).unwrap();
+        let once = std::fs::read(&path).unwrap();
+        integration.write_blocks(&fixture.backup_dir).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), once);
+        let text = String::from_utf8(once).unwrap();
+        assert!(matches!(integration.matches_text(&text, When::Pre), Ok(())));
+        assert!(matches!(integration.matches_text(&text, When::Post), Ok(())));
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+        }
+
+        integration.remove_blocks(&fixture.backup_dir).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+    }
+
+    #[test]
+    fn install_then_uninstall_is_byte_identical() {
+        let cases: [&[u8]; 8] = [
+            b"",
+            b"x",
+            b"x\n",
+            b"x\n\n",
+            b"x\r\ny",
+            b"x\r\ny\r\n",
+            b"x\r\n\r\n",
+            b"#!/bin/zsh\nx",
+        ];
+        for (pre, post) in [(true, true), (true, false), (false, true)] {
+            for user in cases {
+                let fixture = dotfile_fixture();
+                let integration = DotfileShellIntegration {
+                    pre,
+                    post,
+                    ..fixture.integration.clone()
+                };
+                let path = integration.dotfile_path();
+                write_mode(&path, user, 0o644);
+
+                integration.write_blocks(&fixture.backup_dir).unwrap();
+                let installed = std::fs::read(&path).unwrap();
+                assert_ne!(installed, user, "{pre} {post} {user:?}");
+                integration.write_blocks(&fixture.backup_dir).unwrap();
+                assert_eq!(std::fs::read(&path).unwrap(), installed, "second install, {pre} {post} {user:?}");
+
+                integration.remove_blocks(&fixture.backup_dir).unwrap();
+                assert_eq!(std::fs::read(&path).unwrap(), user, "{pre} {post} {user:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn remove_from_text_keeps_line_end_before_inner_post_block() {
+        let integration = zshrc_integration();
+        let post = block(&integration, When::Post);
+        for (text, expected) in [
+            (format!("x\n{post}y\n"), "x\ny\n"),
+            (format!("x\n\n{post}y\n"), "x\ny\n"),
+            (format!("x\n{post}"), "x"),
+            (format!("x\n\n{post}"), "x\n"),
+        ] {
+            let removed = integration.remove_from_text(text.as_bytes(), When::Post).unwrap();
+            assert_eq!(removed, expected.as_bytes(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn write_and_remove_blocks_follow_symlinked_dotfile() {
+        let fixture = dotfile_fixture();
+        let integration = &fixture.integration;
+        let dotfiles = fixture._tempdir.path().join("dotfiles");
+        std::fs::create_dir(&dotfiles).unwrap();
+        let real = dotfiles.join("zshrc");
+        write_mode(&real, b"echo user\n", 0o600);
+        let link = integration.dotfile_path();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        integration.write_blocks(&fixture.backup_dir).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_link(&link).unwrap(), real);
+        assert_ne!(std::fs::read(&real).unwrap(), b"echo user\n");
+
+        integration.remove_blocks(&fixture.backup_dir).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&real).unwrap(), b"echo user\n");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn non_utf8_dotfile_is_detected_and_preserved() {
+        let fixture = dotfile_fixture();
+        let integration = &fixture.integration;
+        let path = integration.dotfile_path();
+        let user = b"echo \xc3\x28 user\n";
+        write_mode(&path, user, 0o644);
+        assert!(!integration.has_block().unwrap());
+
+        integration.write_blocks(&fixture.backup_dir).unwrap();
+        assert!(integration.has_block().unwrap());
+
+        integration.remove_blocks(&fixture.backup_dir).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), user);
     }
 
     #[tokio::test]

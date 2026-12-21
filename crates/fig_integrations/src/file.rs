@@ -2,11 +2,11 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
-use tokio::fs::{
-    self,
-    File,
+use fig_util::atomic_file::{
+    FileMode,
+    replace_file,
 };
-use tokio::io::AsyncWriteExt;
+use tokio::fs;
 use tracing::debug;
 
 use crate::Integration;
@@ -88,19 +88,13 @@ impl Integration for FileIntegration {
             fs::create_dir_all(&parent_dir).await.with_path(parent_dir)?;
         }
 
-        let mut options = File::options();
-        options.write(true).create(true).truncate(true);
-
-        #[cfg(unix)]
-        if let Some(mode) = self.mode {
-            options.mode(mode);
-        }
-
-        let mut file = options.open(&self.path).await.with_path(&self.path)?;
+        let mode = match self.mode {
+            Some(mode) => FileMode::Exactly(mode),
+            None => FileMode::KeepOr(0o644),
+        };
 
         debug!(path =? self.path, "Writing file integrations");
-        file.write_all(self.contents.as_bytes()).await?;
-        file.flush().await?;
+        replace_file(&self.path, self.contents.as_bytes(), mode).with_path(&self.path)?;
 
         Ok(())
     }
@@ -165,5 +159,41 @@ mod tests {
         // fix integration file
         integration.install().await.unwrap();
         assert!(integration.is_installed().await.is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn install_replaces_file_and_sets_mode() {
+        use std::os::unix::fs::{
+            MetadataExt,
+            PermissionsExt,
+        };
+
+        let tempdir = tempfile::tempdir().unwrap();
+        let path = tempdir.path().join("integration.txt");
+        std::fs::write(&path, "stale").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let inode = std::fs::metadata(&path).unwrap().ino();
+
+        let kept = FileIntegration {
+            path: path.clone(),
+            contents: "fresh".into(),
+            mode: None,
+        };
+        kept.install().await.unwrap();
+        let metadata = std::fs::metadata(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fresh");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o640);
+        assert_ne!(metadata.ino(), inode, "replaced by rename, not truncated in place");
+
+        let exact = FileIntegration {
+            path: tempdir.path().join("exact.txt"),
+            contents: "x".into(),
+            mode: Some(0o600),
+        };
+        exact.install().await.unwrap();
+        let mode = std::fs::metadata(&exact.path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read_dir(tempdir.path()).unwrap().count(), 2, "no temp file left");
     }
 }

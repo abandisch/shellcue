@@ -22,8 +22,7 @@
     "dev": "turbo dev",
     "dev:autocomplete": "pnpm -C packages/autocomplete-app dev",
     "preview:autocomplete": "pnpm -C packages/autocomplete-app preview",
-    "clean": "turbo clean --parallel",
-    "setup": "bash scripts/setup.sh"
+    "clean": "turbo clean --parallel"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "4.1.12",
