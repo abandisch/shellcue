@@ -18,6 +18,9 @@ DL="$TOOLS/dl"
 ENV_FILE="$TOOLS/env.sh"
 SRC="$HOME/shellcue"
 LOCK_DIR="$HOME/.shellcue-mac-guest.lock"
+# The summary of a watched run, and the script the owner runs with sudo to make the record; both outside the checkout.
+WATCH_OUT="$HOME/shellcue-watch-summary.tsv"
+WATCH_SCRIPT="$HOME/shellcue-watch.sh"
 TEST_LIMIT_SECS=5400
 STAMPS="$SRC/build/stamps"
 OUT="$SRC/build/macos"
@@ -64,7 +67,7 @@ PNPM_URL="https://github.com/pnpm/pnpm/releases/download/v$PNPM_VERSION/pnpm-dar
 PROTOC_URL="https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-osx-aarch_64.zip"
 RUSTUP_URL="https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$RUST_TRIPLE/rustup-init"
 
-STEPS="tools clone fetch web specs rust-check rust-test build sign-setup bundle assemble sign-import sign-packed info"
+STEPS="tools clone fetch web specs rust-check rust-test build sign-setup bundle assemble sign-import sign-packed watch-prep watch-report info"
 
 usage() {
     cat <<'EOF'
@@ -97,6 +100,10 @@ Runs inside the ShellCue macOS build VM (Apple Silicon). Steps:
                            scripts/release/certificate.pem. Refuses to replace an existing identity.
   sign-packed              the second half of bundle: unpack the tar that assemble made, check what it holds, sign it with
                            the identity from sign-setup or sign-import, and make ShellCue.dmg. Runs nothing from the tar.
+  watch-prep               write ~/shellcue-watch.sh, which the owner runs in the VM (sudo sh ~/shellcue-watch.sh) to record,
+                           with fs_usage and tcpdump, the file and socket calls and the network packets of every program
+                           until Control-C. For a trial VM only; this script itself never uses sudo
+  watch-report             print a summary of that record; the record itself stays in the VM, in /private/tmp/shellcue-watch.*
   info                    OS, arch, Command Line Tools, tool versions, disk free, signing identity, checked-out commit, git status
 
 Every step first refuses to run if the VM has a shared or network folder mounted. Every step except info also
@@ -1373,6 +1380,193 @@ step_sign_packed() {
     image_signed_app "$app" "$sha1"
 }
 
+# The owner runs the script this writes, with sudo, in the VM's own Terminal: this script never uses sudo itself.
+# The script is one function, called on its last line, so that the shell has read all of it before any of it runs as root.
+step_watch_prep() {
+    require_no_args "$@"
+    local t sum
+    for t in /usr/bin/fs_usage /usr/sbin/tcpdump; do
+        [[ -x "$t" ]] || die "$t is not on this Mac"
+    done
+    rm -f -- "$WATCH_SCRIPT"
+    cat > "$WATCH_SCRIPT" <<'EOF'
+#!/bin/sh
+# Written by mac-guest.sh watch-prep. In the Terminal of the VM:   sudo sh ~/shellcue-watch.sh   and Control-C to end it.
+main() {
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin
+    [ "$(id -u)" = 0 ] || { echo "run it with sudo:   sudo sh ~/shellcue-watch.sh"; exit 1; }
+    if pgrep -x tcpdump >/dev/null || pgrep -x fs_usage >/dev/null; then
+        echo "a watch is already running (tcpdump or fs_usage). End it with Control-C in its window, or restart the VM, then run this again."
+        exit 1
+    fi
+    # Made and owned by root, so no program of the user can change the record.
+    D="$(mktemp -d /private/tmp/shellcue-watch.XXXXXXXX)" || exit 1
+    chmod 755 "$D"
+    T=""
+    stop_net() {
+        [ -z "$T" ] || { kill "$T" 2>/dev/null; wait "$T" 2>/dev/null; }
+        T=""
+    }
+    finish() {
+        trap '' INT TERM HUP
+        stop_net
+        : > "$D/done"
+        echo "the watch has ended; the record is in $D. On the Mac run:   scripts/vm/mac-host.sh step watch-report"
+        exit 0
+    }
+    trap finish INT TERM HUP
+    tcpdump -i pktap,all -k NP -n -l > "$D/net.txt" 2> "$D/net.err" &
+    T=$!
+    sleep 3
+    if ! kill -0 "$T" 2>/dev/null; then
+        T=""
+        echo "THE WATCH FAILED: tcpdump did not start. Do not run watch-report. It said:"
+        cat "$D/net.err"
+        exit 1
+    fi
+    echo "watching files and the network. Now use ShellCue in ANOTHER Terminal window; when done, come back to this one and press Control-C."
+    fs_usage -w -e -f filesys -f network > "$D/fs.txt" 2> "$D/fs.err"
+    trap '' INT TERM HUP
+    stop_net
+    echo "THE WATCH FAILED: fs_usage ended by itself. Do not run watch-report. It said:"
+    cat "$D/fs.err"
+    exit 1
+}
+main "$@"; exit $?
+EOF
+    chmod 700 "$WATCH_SCRIPT"
+    sum="$(shasum -a 256 "$WATCH_SCRIPT" | awk '{ print $1 }')"
+    printf -- '--> wrote %s (sha256 %s)\n' "$WATCH_SCRIPT" "$sum"
+    printf -- '--> next, in the Terminal of the VM, with ShellCue not running (shellcue quit):\n'
+    printf -- '-->   shasum -a 256 ~/shellcue-watch.sh     it must start %s and end %s\n' "${sum:0:6}" "${sum:58:6}"
+    printf -- '-->   sudo sh ~/shellcue-watch.sh\n'
+    printf -- '--> then use ShellCue in another Terminal window, press Control-C in the first, and on the Mac run:   scripts/vm/mac-host.sh step watch-report\n'
+}
+
+mac_watch_section() {
+    local tag="$1" cap="$2" title="$3" lead="      " total
+    [[ "${4:-}" != "show" ]] || lead="-->   "
+    total="$(grep -c "^$tag"$'\t' "$WATCH_OUT" || true)"
+    printf -- '--> %s: %s\n' "$title" "$total"
+    grep "^$tag"$'\t' "$WATCH_OUT" | cut -f2- | LC_ALL=C sort | head -n "$cap" \
+        | awk -F '\t' -v lead="$lead" '{ printf "%s%s%s\n", lead, $1, ($2 > 1 ? "  (x" $2 ")" : "") }' || true
+    [[ "$total" -le "$cap" ]] || printf -- '--> ... %s more lines in that list are not shown; the full list is in the VM at %s\n' "$((total - cap))" "$WATCH_OUT"
+}
+
+# The newest record folder that root made; a folder of that name made by anyone else is not a record.
+find_watch_record() {
+    local d best="" best_m=0 m
+    for d in /private/tmp/shellcue-watch.*; do
+        [[ -d "$d" && ! -L "$d" ]] || continue
+        [[ "$(stat -f %u "$d")" == "0" ]] || continue
+        m="$(stat -f %m "$d")"
+        if [[ "$m" -gt "$best_m" ]]; then best="$d"; best_m="$m"; fi
+    done
+    printf '%s' "$best"
+}
+
+# The two record formats are Apple's and not documented line by line, so this reads them loosely and prints samples of the raw lines.
+step_watch_report() {
+    require_no_args "$@"
+    local rec f named
+    if pgrep -x fs_usage >/dev/null || pgrep -x tcpdump >/dev/null; then
+        die "the watch is still running; press Control-C in the Terminal window of the VM where it runs, then run this step again"
+    fi
+    rec="$(find_watch_record)"
+    [[ -n "$rec" ]] || die "there is no record; on the Mac run:   scripts/vm/mac-host.sh step watch-prep   and follow what it prints"
+    for f in fs.txt net.txt done; do
+        [[ -f "$rec/$f" && ! -L "$rec/$f" ]] || die "the record $rec has no $f: that watch failed or was not ended with Control-C. Start again from:   scripts/vm/mac-host.sh step watch-prep"
+    done
+    printf -- '--> record %s: file record %s lines, packet record %s lines\n' "$rec" "$(wc -l < "$rec/fs.txt" | tr -d ' ')" "$(wc -l < "$rec/net.txt" | tr -d ' ')"
+    printf '    what the two tools said themselves:\n'
+    for f in fs.err net.err; do
+        head -n 6 "$rec/$f" 2>/dev/null | cut -c1-300 | sed "s/^/      $f | /" || true
+    done
+    printf '    first lines of each record, as written:\n'
+    head -n 4 "$rec/fs.txt" | cut -c1-300 | sed 's/^/      fs  | /'
+    head -n 4 "$rec/net.txt" | cut -c1-300 | sed 's/^/      net | /'
+    rm -f -- "$WATCH_OUT"
+    {
+        LC_ALL=C awk '
+        {
+            gsub(/\t/, " ")
+            proc = $NF
+            sub(/\.[0-9]+$/, "", proc)
+            seen[proc]++
+            if (proc !~ /shellcue|ShellCue|WebKit|^zsh$|^sh$/) next
+            op = $2
+            ops[proc " " op]++
+            path = ""
+            i = index($0, " /")
+            if (i > 0) {
+                path = substr($0, i + 1)
+                sub(/ +[0-9]+\.[0-9]+ +(W +)?[^ ]+$/, "", path)
+            }
+            if (op ~ /^(socket|connect|bind|listen|accept|send|recv|shutdown|getsockopt|setsockopt|getpeername|getsockname)/) {
+                line = $0
+                sub(/^[0-9:.]+ +/, "", line)
+                sub(/ +[0-9]+\.[0-9]+ +(W +)?[^ ]+$/, "", line)
+                gsub(/ +/, " ", line)
+                gsub(/F=[0-9]+/, "F=n", line)
+                gsub(/B=0x[0-9a-f]+/, "B=n", line)
+                net[proc ": " substr(line, 1, 200)]++
+                next
+            }
+            if (path == "") next
+            if ($0 ~ /\([R_]W/ || op ~ /^(unlink|rename|mkdir|rmdir|symlink|link|chmod|fchmod|chown|fchown|truncate|ftruncate|creat|setattrlist|utimes|futimes|exchangedata|clonefile|copyfile|removexattr|setxattr|WrData|WrMeta)/) {
+                wr[proc " " op " " path]++
+                next
+            }
+            dir = path
+            sub(/\/[^\/]*$/, "", dir)
+            if (dir == "") dir = "/"
+            if (dir ~ /^\/(System|usr|bin|sbin|dev|Library\/(Apple|Preferences\/Logging)|private\/var\/db\/(dyld|timezone)|private\/preboot)(\/|$)/) { sysd[proc]++; next }
+            rd[proc " " dir]++
+        }
+        END {
+            for (k in seen) if (k ~ /shellcue|ShellCue|WebKit|^zsh$|^sh$/) printf "F0\t%s\t%d\n", k, seen[k]
+            for (k in ops) printf "F1\t%s\t%d\n", k, ops[k]
+            for (k in net) printf "F2\t%s\t%d\n", k, net[k]
+            for (k in wr) printf "F3\t%s\t%d\n", k, wr[k]
+            for (k in rd) printf "F4\t%s\t%d\n", k, rd[k]
+            for (k in sysd) printf "F5\t%s\t%d\n", k, sysd[k]
+        }' "$rec/fs.txt"
+        LC_ALL=C awk '
+        {
+            gsub(/\t/, " ")
+            who = ""
+            if (match($0, /\([^)]*proc [^)]*\)/)) {
+                who = substr($0, RSTART + 1, RLENGTH - 2)
+                gsub(/:[0-9]+/, "", who)
+            }
+            if (who == "") { pk["(line that names no program) | not classed"]++; next }
+            local = (who ~ /^lo[0-9]+,/)
+            pk[who " | " (local ? "inside this Mac (loopback)" : "NETWORK")]++
+            if (!local && $0 ~ /shellcue|ShellCue|WebKit/) { n++; if (n <= 300) printf "N2\t%s\t1\n", substr($0, 1, 300) }
+        }
+        END { for (k in pk) printf "N1\t%s\t%d\n", k, pk[k] }' "$rec/net.txt"
+    } > "$WATCH_OUT"
+    printf '    Names: "shellcue..." is ShellCue; "WebKit" helpers draw its popup page (and any other web page open in the VM); zsh and sh are shells.\n'
+    printf '    Limits: programs that ShellCue starts for suggestions (git, ls) are not listed by name, since this tool does not say who started a program;\n'
+    printf '    the tool may shorten long paths (compare the first lines above); a packet is classed by the interface it used, lo0 being inside this Mac.\n'
+    mac_watch_section F0 100 'ShellCue, WebKit and shell programs in the file record, with the number of lines' show
+    mac_watch_section N1 400 'packets by interface and program, all programs on this Mac' show
+    mac_watch_section N2 300 'NETWORK packet lines that name shellcue or WebKit, as written (first 300)' show
+    mac_watch_section F2 300 'socket calls by ShellCue, WebKit and shells, as written' show
+    mac_watch_section F3 500 'files ShellCue, WebKit or a shell opened for writing or changed'
+    mac_watch_section F4 400 'folders outside the system folders that ShellCue, WebKit or a shell read from or looked at'
+    mac_watch_section F5 100 'lines about system folders (count only)'
+    mac_watch_section F1 400 'every kind of call, by program'
+    printf -- '--> each number above counts different lines, not events; every line is in the log named on the last line\n'
+    named="$(grep -c $'^N1\t.*proc ' "$WATCH_OUT" || true)"
+    [[ "$named" -gt 0 ]] || die "no packet line names a program, so the packet record cannot say which program used the network: this run proves nothing about the network (see the first lines above)"
+    if ! grep -q $'^F0\tshellcue-desktop' "$WATCH_OUT" || ! grep -q $'^F0\tshellcue-term' "$WATCH_OUT"; then
+        die "the file record does not show both shellcue-desktop and shellcue-term, so this run proves nothing about ShellCue (or the record names programs differently: see the first lines above)"
+    fi
+    grep -q -E $'^F0\t(zsh|sh)\t' "$WATCH_OUT" || printf -- '--> note: no shell (zsh, sh) is in the file record; the tool leaves shells out, so what the shell hooks did is not shown\n'
+    printf -- '--> ShellCue was watched: shellcue-desktop and shellcue-term are in the file record, and the packet record names programs\n'
+}
+
 step_info() {
     require_no_args "$@"
     printf '    kernel: %s\n' "$(uname -r)"
@@ -1436,6 +1630,8 @@ main() {
         assemble) step_assemble "$@" ;;
         sign-import) step_sign_import "$@" ;;
         sign-packed) step_sign_packed "$@" ;;
+        watch-prep) step_watch_prep "$@" ;;
+        watch-report) step_watch_report "$@" ;;
         info) step_info "$@" ;;
         *) die "step '$step' is listed in STEPS but has no handler" ;;
     esac
