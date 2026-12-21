@@ -22,6 +22,14 @@ OUT="$SRC/build/linux"
 NOTICES="$SRC/build/notices"
 # Written by tools when sudo needs a password; the owner runs it in the VM's own Terminal.
 APT_SCRIPT="$HOME/shellcue-apt.sh"
+# Kept outside the checkout: published copies of the in-tree libraries, and the record of a watched run.
+COMPARE_DIR="$HOME/shellcue-compare"
+COMPARE_MAX_LINES=6000
+COMPARE_MAX_VERSIONS=200
+WATCH_DIR="$HOME/shellcue-watch"
+WATCH_TERMINAL="gnome-terminal-server"
+# A leading ? marks a call that some processor types do not have.
+WATCH_CALLS="execve,execveat,clone,?clone3,?fork,?vfork,socket,connect,bind,?open,openat,?openat2,?creat,?unlink,unlinkat,?rename,?renameat,renameat2,?mkdir,mkdirat,?rmdir,?symlink,symlinkat,?link,linkat,?chmod,fchmodat,?fchmodat2,truncate"
 PROGRAMS="fig_desktop:shellcue-desktop q_cli:shellcue figterm:shellcue-term"
 GNOME_EXT_DIR="extensions/gnome-extension"
 # Must equal the uuid in $GNOME_EXT_DIR/src/metadata.json and EXTENSION_UUID in crates/dbus/src/dbus/gnome_shell.rs.
@@ -54,7 +62,7 @@ APT_PACKAGES=(
     librsvg2-bin icnsutils
 )
 
-STEPS="tools clone lock fetch web specs icons rust-check rust-test build bundle info"
+STEPS="tools clone lock fetch web specs icons rust-check rust-test build bundle compare watch-start watch-report info"
 
 usage() {
     cat <<'EOF'
@@ -81,6 +89,13 @@ Runs inside the ShellCue build VM. Steps:
                            stage the programs with them, the popup page, the specs and the GNOME Shell extension and make the Debian
                            package with dpkg-deb, in
                            ~/shellcue/build/linux; web, specs and build must have succeeded at the checked-out commit
+  compare                  download the published zbus 4.4.0, zbus_names 3.0.0 and every published alacritty_terminal from
+                           crates.io (each checked against the sha256 in the crates.io index before it is unpacked; nothing
+                           is built or run) and print how the copies in crates/ differ from them
+  watch-start              start recording, with strace, which programs the Terminal and everything it starts run, which
+                           sockets they open and which files they touch; ShellCue must not be running yet, and the VM must
+                           allow it:   sudo sysctl kernel.yama.ptrace_scope=0   in the VM's own Terminal. For a trial VM only
+  watch-report             end the recording and print a summary; the record itself stays in the VM, in ~/shellcue-watch
   info                     OS, arch, tool versions, disk free, checked-out commit, git status
 
 Each step prints "==> step: <name>" first and, as its last line, "==> ok: <name> (<N>s)" on success
@@ -1039,6 +1054,405 @@ step_bundle() {
     printf -- '--> to install it for a trial: take a UTM snapshot first, then run in the Terminal of the VM:   sudo apt install ~/shellcue/build/linux/%s\n' "${deb##*/}"
 }
 
+# Text only: nothing downloaded here is built or run. A .crate is extracted only after its sha256 matches the crates.io index.
+crate_index_path() {
+    local n="$1"
+    case "${#n}" in
+        1) printf '1/%s' "$n" ;;
+        2) printf '2/%s' "$n" ;;
+        3) printf '3/%s/%s' "${n:0:1}" "$n" ;;
+        *) printf '%s/%s/%s' "${n:0:2}" "${n:2:2}" "$n" ;;
+    esac
+}
+
+# Prints "version cksum" for every published version, oldest first.
+crate_versions() {
+    local name="$1" index="$COMPARE_DIR/index-$1.jsonl"
+    rm -f -- "$index"
+    curl_https -o "$index" "https://index.crates.io/$(crate_index_path "$name")" || die "cannot read the crates.io index for $name"
+    jq -r --arg n "$name" 'select(.name == $n) | "\(.vers) \(.cksum)"' "$index" \
+        | grep -E '^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]* [0-9a-f]{64}$' || die "the crates.io index for $name has no usable version line"
+}
+
+# A matching sha256 says only that the file is the published one: it must also hold nothing but plain files and folders under its own name.
+crate_entries_ok() {
+    local file="$1" top="$2" types names
+    types="$(tar -tvzf "$file" | cut -c1 | LC_ALL=C sort -u | tr -d '\n')" || return 1
+    names="$(tar -tzf "$file")" || return 1
+    case "$types" in
+        -|d|-d) ;;
+        *) printf '    %s holds entries that are not plain files or folders (kinds: %s)\n' "${file##*/}" "$types"; return 1 ;;
+    esac
+    if grep -v -q -E "^$top/" <<< "$names" || grep -q -E '(^|/)\.\.(/|$)' <<< "$names"; then
+        printf '    %s holds a path outside %s/\n' "${file##*/}" "$top"
+        return 1
+    fi
+}
+
+# Leaves the published sources in $COMPARE_DIR/pub/<name>-<version>, with the manifest as the author wrote it.
+# Returns 3, unpacking nothing, when the file fails crate_entries_ok.
+fetch_crate() {
+    local name="$1" version="$2" cksum="$3" file="$COMPARE_DIR/dl/$1-$2.crate" dest="$COMPARE_DIR/pub/$1-$2"
+    fetch_verified "https://static.crates.io/crates/$name/$name-$version.crate" "$file" "$cksum" >/dev/null
+    rm -rf -- "$dest" "$dest.x"
+    mkdir -p -- "$dest.x"
+    crate_entries_ok "$file" "$name-$version" || return 3
+    tar -xzf "$file" -C "$dest.x" --no-same-owner --no-same-permissions || die "cannot unpack $file"
+    [[ -d "$dest.x/$name-$version" && ! -L "$dest.x/$name-$version" ]] || die "$name-$version.crate does not hold a folder named $name-$version"
+    mv -- "$dest.x/$name-$version" "$dest"
+    rm -rf -- "$dest.x"
+    if [[ -f "$dest/.cargo_vcs_info.json" ]]; then
+        printf '    %s %s was published from: %s\n' "$name" "$version" "$(tr -d '\n ' < "$dest/.cargo_vcs_info.json" | cut -c1-200)"
+    fi
+    rm -f -- "$dest/.cargo_vcs_info.json" "$dest/Cargo.lock"
+    if [[ -f "$dest/Cargo.toml.orig" ]]; then mv -f -- "$dest/Cargo.toml.orig" "$dest/Cargo.toml"; fi
+}
+
+# The committed files only, so build output in the checkout never takes part.
+export_tree() {
+    local name="$1" dest="$COMPARE_DIR/tree/$1"
+    rm -rf -- "$dest" "$dest.x"
+    mkdir -p -- "$dest.x"
+    git -C "$SRC" archive --format=tar HEAD "crates/$name" | tar -xf - -C "$dest.x"
+    mv -- "$dest.x/crates/$name" "$dest"
+    rm -rf -- "$dest.x"
+}
+
+# Changed lines between two folders: every line added to or taken from either side counts once.
+tree_distance() {
+    local n
+    n="$(diff -r -N -U0 --no-dereference -- "$1" "$2" 2>/dev/null | grep -v -E '^(---|\+\+\+) ' | grep -c -E '^[+-]' || true)"
+    printf '%s' "${n:-0}"
+}
+
+report_compare() {
+    local name="$1" version="$2" pub="$COMPARE_DIR/pub/$1-$2" tree="$COMPARE_DIR/tree/$1" total shown
+    printf -- '--> compare: in-tree crates/%s against published %s %s\n' "$name" "$name" "$version"
+    printf '    files: %s in the tree, %s published\n' "$(find "$tree" -type f | wc -l)" "$(find "$pub" -type f | wc -l)"
+    printf '    per file (published on the left, in-tree on the right):\n'
+    { diff -r -q --no-dereference -- "$pub" "$tree" || true; } | sed -e "s|$COMPARE_DIR/pub/$name-$version|PUBLISHED|g" -e "s|$COMPARE_DIR/tree/$name|TREE|g" -e 's/^/      /'
+    printf -- '--> changed lines: %s (the list of files and the diff are in the log named on the last line)\n' "$(tree_distance "$pub" "$tree")"
+    { diff -r -N -U0 --no-dereference -- "$pub" "$tree" || true; } > "$COMPARE_DIR/diff-$name.txt"
+    total="$(wc -l < "$COMPARE_DIR/diff-$name.txt")"
+    shown="$total"
+    [[ "$total" -le "$COMPARE_MAX_LINES" ]] || shown="$COMPARE_MAX_LINES"
+    printf '    diff (lines starting + are in the tree only, - are published only), %s of %s lines:\n' "$shown" "$total"
+    head -n "$COMPARE_MAX_LINES" "$COMPARE_DIR/diff-$name.txt" \
+        | sed -e "s|$COMPARE_DIR/pub/$name-$version|PUBLISHED|g" -e "s|$COMPARE_DIR/tree/$name|TREE|g" -e 's/^/      | /'
+    [[ "$total" -le "$COMPARE_MAX_LINES" ]] || printf '    the diff is cut at %s lines; the rest is in the VM at %s\n' "$COMPARE_MAX_LINES" "$COMPARE_DIR/diff-$name.txt"
+}
+
+compare_exact() {
+    local name="$1" version="$2" cksum locked
+    cksum="$(crate_versions "$name" | awk -v v="$version" '$1 == v { print $2 }')"
+    [[ -n "$cksum" ]] || die "$name $version is not in the crates.io index"
+    printf '    %s %s sha256 in the crates.io index: %s\n' "$name" "$version" "$cksum"
+    locked="$(awk -v n="$name" -v v="$version" '
+        $0 == "[[package]]" { pn = ""; pv = "" }
+        $1 == "name" { pn = $3 } $1 == "version" { pv = $3 }
+        $1 == "checksum" && pn == "\"" n "\"" && pv == "\"" v "\"" { gsub(/"/, "", $3); print $3 }' "$SRC/Cargo.lock")"
+    if [[ -n "$locked" ]]; then
+        [[ "$locked" == "$cksum" ]] || die "$name $version: Cargo.lock has checksum $locked for the registry copy, the index has $cksum"
+        printf '    the same checksum is in Cargo.lock for the registry copy of %s %s\n' "$name" "$version"
+    fi
+    fetch_crate "$name" "$version" "$cksum" || die "$name-$version.crate holds something other than plain files under its own name; nothing was unpacked"
+    export_tree "$name"
+    report_compare "$name" "$version"
+}
+
+# The in-tree copy does not say which release it started from, so the nearest published one is found by measuring.
+compare_nearest() {
+    local name="$1" version cksum n best="" best_n="" count=0
+    export_tree "$name"
+    printf -- '--> measure: in-tree crates/%s against every published %s\n' "$name" "$name"
+    while read -r version cksum; do
+        count=$((count + 1))
+        [[ "$count" -le "$COMPARE_MAX_VERSIONS" ]] || die "$name has more than $COMPARE_MAX_VERSIONS published versions"
+        if ! fetch_crate "$name" "$version" "$cksum" >/dev/null; then
+            printf '    %-12s left out: it holds something other than plain files under its own name\n' "$version"
+            continue
+        fi
+        n="$(tree_distance "$COMPARE_DIR/pub/$name-$version" "$COMPARE_DIR/tree/$name")"
+        printf '    %-12s %s changed lines\n' "$version" "$n"
+        if [[ -z "$best_n" || "$n" -lt "$best_n" ]]; then best="$version $cksum"; best_n="$n"; fi
+    done < <(crate_versions "$name")
+    [[ -n "$best" ]] || die "no published version of $name could be measured"
+    printf -- '--> nearest: %s (sha256 in the crates.io index: %s)\n' "${best%% *}" "${best##* }"
+    fetch_crate "$name" "${best%% *}" "${best##* }" || die "the nearest version could not be unpacked again"
+    report_compare "$name" "${best%% *}"
+}
+
+step_compare() {
+    require_no_args "$@"
+    [[ -d "$SRC/.git" ]] || die "no checkout at $SRC; on the Mac run:   scripts/vm/linux-host.sh clone"
+    local t
+    for t in jq curl tar git diff; do
+        command -v "$t" >/dev/null || die "$t is not installed in the VM; on the Mac run:   scripts/vm/linux-host.sh step tools"
+    done
+    printf '    checkout: %s\n' "$(git -C "$SRC" rev-parse HEAD)"
+    rm -rf -- "$COMPARE_DIR"
+    mkdir -p -- "$COMPARE_DIR/dl" "$COMPARE_DIR/pub" "$COMPARE_DIR/tree"
+    run_part zbus compare_exact zbus 4.4.0
+    run_part zbus_names compare_exact zbus_names 3.0.0
+    run_part alacritty_terminal compare_nearest alacritty_terminal
+    end_parts
+}
+
+# One line per thread of a process: "<thread id> <program name>".
+task_names() {
+    local pid="$1" exe t
+    exe="$(readlink -- "/proc/$pid/exe" 2>/dev/null || true)"
+    exe="${exe%% (deleted)}"
+    exe="${exe##*/}"
+    [[ -n "$exe" ]] || return 0
+    for t in "/proc/$pid/task"/*; do
+        [[ -d "$t" ]] && printf '%s %s\n' "${t##*/}" "$exe"
+    done
+    return 0
+}
+
+my_pids() {
+    ps -u "$(id -u)" -o pid= | tr -d ' '
+}
+
+watch_running() {
+    local pid
+    pid="$(cat -- "$WATCH_DIR/strace.pid" 2>/dev/null || true)"
+    case "$pid" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [[ "$(readlink -- "/proc/$pid/exe" 2>/dev/null || true)" == */strace ]] || return 1
+    printf '%s' "$pid"
+}
+
+# Watches the terminal program and all it starts from now on; ShellCue started from a terminal tab is therefore watched from its first moment.
+step_watch_start() {
+    require_no_args "$@"
+    local pid name scope targets=() args=() p
+    command -v strace >/dev/null || die "strace is not installed in the VM, and this script installs nothing. Installing it is the owner's decision: it is the Ubuntu package named strace. If the owner agrees, in the VM's own Terminal run:   sudo apt install strace   and then run this step again"
+    scope="$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || printf '0')"
+    [[ "$scope" == "0" ]] || die "this VM lets a program watch only its own children (ptrace_scope is $scope). In the VM's own Terminal run:   sudo sysctl kernel.yama.ptrace_scope=0   and then run this step again. The setting lasts until the VM restarts or its snapshot is restored"
+    ! pid="$(watch_running)" || die "a watch is already running (strace, process $pid); to end it, on the Mac run:   scripts/vm/linux-host.sh step watch-report"
+    for pid in $(my_pids); do
+        name="$(readlink -- "/proc/$pid/exe" 2>/dev/null || true)"
+        name="${name##*/}"
+        case "$name" in
+            shellcue-desktop) die "ShellCue is running (process $pid). In a terminal in the VM run:   shellcue quit   and then run this step again, so that its start is watched too" ;;
+            "$WATCH_TERMINAL") targets+=("$pid") ;;
+        esac
+    done
+    [[ ${#targets[@]} -gt 0 ]] || die "$WATCH_TERMINAL is not running; open a Terminal window in the VM first"
+    # A watch follows only children born after it starts, so the tabs already open are named one by one.
+    for pid in $(ps -u "$(id -u)" -o pid=,ppid= | awk -v roots="${targets[*]}" '
+        BEGIN { n = split(roots, r, " "); for (i = 1; i <= n; i++) want[r[i]] = 1 }
+        { pp[$1] = $2 }
+        END { do { more = 0; for (p in pp) if (!(p in want) && (pp[p] in want)) { want[p] = 1; print p; more = 1 } } while (more) }'); do
+        targets+=("$pid")
+    done
+    rm -rf -- "$WATCH_DIR"
+    mkdir -p -- "$WATCH_DIR"
+    chmod 700 -- "$WATCH_DIR"
+    for pid in "${targets[@]}"; do
+        task_names "$pid" >> "$WATCH_DIR/names-start"
+        args+=(-p "$pid")
+    done
+    setsid nohup strace -f -y -qq -s 256 -o "$WATCH_DIR/trace" -e "trace=$WATCH_CALLS" "${args[@]}" \
+        < /dev/null > "$WATCH_DIR/strace.out" 2>&1 &
+    p=$!
+    printf '%s\n' "$p" > "$WATCH_DIR/strace.pid"
+    sleep 3
+    if ! watch_running >/dev/null; then
+        printf '    strace said:\n'
+        head -n 20 -- "$WATCH_DIR/strace.out" | sed 's/^/      /'
+        die "strace did not stay running"
+    fi
+    printf '    strace said:\n'
+    head -n 10 -- "$WATCH_DIR/strace.out" | sed 's/^/      /'
+    printf -- '--> watching %s processes (strace, process %s): %s\n' "${#targets[@]}" "$p" "$(awk '{ print $2 }' "$WATCH_DIR/names-start" | sort -u | tr '\n' ' ')"
+    printf '    calls recorded: %s\n' "$WATCH_CALLS"
+    printf '    the record is in the VM at %s and stays there; the watch-report step ends the watch and prints a summary\n' "$WATCH_DIR"
+    printf -- '--> next, in the VM: open a NEW tab in the Terminal, run   shellcue launch   and use ShellCue (it is slower while watched).\n'
+    printf -- '--> when done, on the Mac run:   scripts/vm/linux-host.sh step watch-report\n'
+}
+
+write_watch_awk() {
+    cat > "$WATCH_DIR/report.awk" <<'AWK'
+function qstr(s,   t) {
+    if (!match(s, /"([^"\\]|\\.)*"/)) { REST = ""; return "" }
+    t = substr(s, RSTART + 1, RLENGTH - 2)
+    REST = substr(s, RSTART + RLENGTH)
+    return t
+}
+function who(tid, depth,   p) {
+    if (tid in name) return name[tid]
+    if ((tid in parent) && depth < 40) {
+        p = who(parent[tid], depth + 1)
+        if (p != "(unknown)") { name[tid] = p; return p }
+    }
+    if (tid in late) { name[tid] = late[tid]; return name[tid] }
+    return "(unknown)"
+}
+function dir_of(p) {
+    if (p !~ /\//) return "(relative)"
+    sub(/\/[^\/]*$/, "", p)
+    return p == "" ? "/" : p
+}
+function top_of(p,   a) {
+    if (substr(p, 1, 1) != "/") return "(relative)"
+    split(p, a, "/")
+    return "/" a[2]
+}
+kind == "start" { name[$1] = $2; next }
+kind == "late" { late[$1] = $2; next }
+{
+    tid = $1
+    line = $0
+    sub(/^[0-9]+ +/, "", line)
+    if (line ~ /<unfinished \.\.\.>$/) { sub(/ *<unfinished \.\.\.>$/, "", line); pend[tid] = line; next }
+    if (line ~ /^<\.\.\. [a-z0-9_]+ resumed>/) {
+        sub(/^<\.\.\. [a-z0-9_]+ resumed> */, "", line)
+        line = pend[tid] line
+        delete pend[tid]
+    }
+    if (line ~ /^(\+\+\+|---)/) next
+    call = line
+    sub(/\(.*/, "", call)
+    ret = line
+    sub(/^.* = /, "", ret)
+    failed = (ret ~ /^-1/)
+}
+kind == "p1" {
+    if (call ~ /^(clone|clone3|fork|vfork)$/ && ret ~ /^[0-9]+/ && ret + 0 > 0 && !((ret + 0) in parent)) parent[ret + 0] = tid
+    next
+}
+{
+    w = who(tid, 0)
+    lines[w]++
+    if (!(tid in sc)) sc[tid] = (w ~ /^(shellcue|WebKit)/) ? 1 : ((w ~ /^zsh/) ? 0 : (((tid in parent) && (parent[tid] in sc)) ? sc[parent[tid]] : 0))
+    ours = sc[tid]
+    if (ours && w !~ /^(shellcue|WebKit)/) w = w " (started by ShellCue)"
+    shown = (ours || w ~ /^zsh/)
+    if (call == "execve" || call == "execveat") {
+        p = qstr(line)
+        if (!failed) {
+            argv = REST
+            i = index(argv, "["); j = index(argv, "]")
+            argv = (i > 0 && j > i) ? substr(argv, i, j - i + 1) : ""
+            if (ours) out["A1", w " ran " p " " substr(argv, 1, 200)]++
+            else out["A2", w " ran " p]++
+            b = p
+            sub(/^.*\//, "", b)
+            name[tid] = b
+            if (b ~ /^(shellcue|WebKit)/) sc[tid] = 1
+            else if (b ~ /^zsh/) sc[tid] = 0
+        }
+        next
+    }
+    if (call == "socket") {
+        fam = line
+        sub(/^socket\(/, "", fam)
+        sub(/,.*/, "", fam)
+        out["B2", w " " fam]++
+        if (fam ~ /^AF_INET/) out["B1", w ": " substr(line, 1, 300)]++
+        next
+    }
+    if (call == "connect" || call == "bind") {
+        if (line ~ /sa_family=AF_INET/) out["B1", w ": " substr(line, 1, 300)]++
+        else if (line ~ /sa_family=AF_UNIX/) {
+            p = qstr(line)
+            if (p == "") p = "(no name)"
+            if (line ~ /sun_path=@/) p = "@" p
+            if (ours) out["B3", w " " call " " p (failed ? "  (failed)" : "")]++
+        } else if (match(line, /sa_family=[A-Z0-9_]+/)) out["B2", w " " call " " substr(line, RSTART + 10, RLENGTH - 10)]++
+        next
+    }
+    if (call ~ /^(clone|clone3|fork|vfork)$/) next
+    if (!shown) { quiet[w]++; next }
+    if (call ~ /^(open|openat|openat2|creat)$/) {
+        p = qstr(line)
+        full = p
+        if (!failed && match(ret, /<.*>/)) full = substr(ret, RSTART + 1, RLENGTH - 2)
+        if (call == "creat" || REST ~ /O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND/) {
+            if (full ~ /^\/dev\//) { out["C4", w " " full]++; next }
+            out["C1", w " " dir_of(full)]++
+            out["C2", w " " full (failed ? "  (failed)" : "")]++
+            next
+        }
+        t = top_of(full)
+        if (t ~ /^\/(usr|lib|lib64|bin|sbin|proc|sys|dev|snap|var)$/) { out["D4", w " " t (failed ? "  (not there)" : "")]++; next }
+        if (t == "/etc") { out["D3", w " " full (failed ? "  (not there)" : "")]++; next }
+        out["D1", w " " dir_of(full)]++
+        out["D2", w " " full (failed ? "  (not there)" : "")]++
+        next
+    }
+    out["C3", w ": " substr(line, 1, 300)]++
+}
+END {
+    for (w in lines) printf "A0\t%s\t%d\n", w, lines[w]
+    for (w in quiet) printf "E1\t%s\t%d\n", w, quiet[w]
+    for (k in out) { split(k, a, SUBSEP); printf "%s\t%s\t%d\n", a[1], a[2], out[k] }
+}
+AWK
+}
+
+watch_section() {
+    local tag="$1" cap="$2" title="$3" lead="      " total
+    [[ "${4:-}" != "show" ]] || lead="-->   "
+    total="$(grep -c "^$tag"$'\t' "$WATCH_DIR/summary.tsv" || true)"
+    printf -- '--> %s: %s\n' "$title" "$total"
+    grep "^$tag"$'\t' "$WATCH_DIR/summary.tsv" | cut -f2- | LC_ALL=C sort | head -n "$cap" \
+        | awk -F '\t' -v lead="$lead" '{ printf "%s%s%s\n", lead, $1, ($2 > 1 ? "  (x" $2 ")" : "") }' || true
+    [[ "$total" -le "$cap" ]] || printf '      ... %s more; the full list is in the VM at %s\n' "$((total - cap))" "$WATCH_DIR/summary.tsv"
+}
+
+step_watch_report() {
+    require_no_args "$@"
+    local pid i
+    [[ -f "$WATCH_DIR/trace" ]] || die "there is no record at $WATCH_DIR/trace; on the Mac run first:   scripts/vm/linux-host.sh step watch-start"
+    if pid="$(watch_running)"; then
+        : > "$WATCH_DIR/names-end"
+        for i in $(my_pids); do task_names "$i" >> "$WATCH_DIR/names-end"; done
+        # A background job may have been started with the interrupt signal ignored.
+        kill -TERM "$pid"
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            watch_running >/dev/null || break
+            sleep 1
+        done
+        ! watch_running >/dev/null || die "strace (process $pid) did not end; it is still attached. In the VM's own Terminal run:   kill -9 $pid   and then run this step again"
+        printf '    the watch has ended\n'
+    else
+        [[ -f "$WATCH_DIR/names-end" ]] || : > "$WATCH_DIR/names-end"
+        printf '    the watch had already ended; programs that had closed by then may show as (unknown)\n'
+    fi
+    printf '    strace said (last lines):\n'
+    tail -n 5 -- "$WATCH_DIR/strace.out" | sed 's/^/      /'
+    printf '    record: %s lines, %s bytes\n' "$(wc -l < "$WATCH_DIR/trace")" "$(wc -c < "$WATCH_DIR/trace")"
+    write_watch_awk
+    LC_ALL=C awk -f "$WATCH_DIR/report.awk" kind=start "$WATCH_DIR/names-start" kind=late "$WATCH_DIR/names-end" \
+        kind=p1 "$WATCH_DIR/trace" kind=p2 "$WATCH_DIR/trace" > "$WATCH_DIR/summary.tsv"
+    printf '    Names: "shellcue..." and "WebKit..." are ShellCue and its popup page; zsh is the shell, which also runs the lines ShellCue adds to it.\n'
+    watch_section A0 200 'programs seen, with the number of recorded calls'
+    watch_section A1 300 'programs started by ShellCue'
+    watch_section A2 300 'programs started by anything else'
+    watch_section B1 300 'INTERNET sockets and connections, by any program' show
+    watch_section B2 200 'sockets by kind, by any program'
+    watch_section B3 300 'local (unix) sockets ShellCue connected to or opened'
+    watch_section C1 300 'folders in which ShellCue or zsh opened a file for writing'
+    watch_section C2 400 'files (not devices) ShellCue or zsh opened or tried to open for writing'
+    watch_section C3 400 'other file changes by ShellCue or zsh: removing, renaming, linking, making folders, changing modes, cutting short'
+    watch_section C4 100 'device files ShellCue or zsh opened for writing'
+    watch_section D1 300 'folders outside the system folders in which ShellCue or zsh opened a file for reading'
+    watch_section D2 400 'files outside the system folders ShellCue or zsh opened for reading'
+    watch_section D3 200 'files in /etc ShellCue or zsh opened for reading'
+    watch_section D4 100 'system folders ShellCue or zsh read from'
+    watch_section E1 200 'other programs, whose file use is not listed (calls)'
+    printf -- '--> each number above counts different lines, not events; every line is in the log named on the last line\n'
+    if ! grep -q $'^A0\tshellcue-desktop' "$WATCH_DIR/summary.tsv" || ! grep -q $'^A0\tshellcue-term' "$WATCH_DIR/summary.tsv"; then
+        die "the record does not show both shellcue-desktop and shellcue-term, so this run proves nothing about ShellCue: it was not started from a watched Terminal tab. Restore the snapshot and start again"
+    fi
+    printf -- '--> ShellCue was watched: shellcue-desktop and shellcue-term are both in the record\n'
+}
+
 step_info() {
     require_no_args "$@"
     printf '    os: %s\n' "$( (. /etc/os-release && printf '%s' "${PRETTY_NAME:-unknown}") 2>/dev/null || printf 'unknown')"
@@ -1091,6 +1505,9 @@ main() {
         rust-test) step_rust_test "$@" ;;
         build) step_build "$@" ;;
         bundle) step_bundle "$@" ;;
+        compare) step_compare "$@" ;;
+        watch-start) step_watch_start "$@" ;;
+        watch-report) step_watch_report "$@" ;;
         info) step_info "$@" ;;
         *) die "step '$step' is listed in STEPS but has no handler" ;;
     esac
