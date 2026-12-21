@@ -1,1 +1,25 @@
-{}
+{
+  "no-licence-text": {
+    "cargo:dlopen2@0.7.0": "The published crate holds no licence file (seen in the Linux build VM, 2026-12-21).",
+    "cargo:libappindicator-sys@0.9.0": "The published crate holds no licence file (seen in the Linux build VM, 2026-12-21).",
+    "cargo:serial@0.4.0": "The published crate holds no licence file (seen in the Linux build VM, 2026-12-21).",
+    "cargo:spinners@4.1.1": "The published crate holds no licence file (seen in the Linux build VM, 2026-12-21).",
+    "npm:@bufbuild/protobuf@2.2.5": "The published package holds no licence file (seen in the Linux build VM, 2026-12-21).",
+    "npm:@bufbuild/protobuf@2.4.0": "The published package holds no licence file (seen in the Linux build VM, 2026-12-21).",
+    "npm:@fig/autocomplete-shared@1.1.2": "The published package holds no licence file (seen in the Linux build VM, 2026-12-21)."
+  },
+  "licence-file-only": {
+    "cargo:dlopen2_derive@0.4.1": "The crate declares a licence file and no licence name (seen in the Linux build VM, 2026-12-21)."
+  },
+  "not-shipped": {
+    "@bufbuild/buf@1.54.0": "The buf command-line tool, run only at build time to turn the .proto files in proto/ into code; none of its files is copied into the popup page, the compiled specs or the extension.",
+    "@bufbuild/buf-*@1.54.0": "The per-platform program of the buf command-line tool, run only at build time; none of its files is copied into the popup page, the compiled specs or the extension.",
+    "@bufbuild/protoc-gen-es@2.2.5": "A code generator that buf runs at build time; the code it writes imports @bufbuild/protobuf, which is listed, and none of the generator's own files is copied into the popup page, the compiled specs or the extension.",
+    "@bufbuild/protoplugin@2.2.5": "A library of the protoc-gen-es code generator, run only at build time; none of its files is copied into the popup page, the compiled specs or the extension.",
+    "@esbuild/*@0.25.3": "The per-platform esbuild program, which Vite, tsx and the spec compiler run at build time; none of its files is copied into the popup page, the compiled specs or the extension.",
+    "caniuse-lite@1.0.30001703": "Browser support data that autoprefixer reads while building the popup's styles; no ShellCue code imports it, and none of its files is copied into the popup page, the compiled specs or the extension.",
+    "caniuse-lite@1.0.30001829": "Browser support data that browserslist reads while building the popup's styles; no ShellCue code imports it, and none of its files is copied into the popup page, the compiled specs or the extension.",
+    "dlv@1.1.3": "A helper of tailwindcss, which runs while building the popup's styles; no ShellCue code imports it, and none of its files is copied into the popup page, the compiled specs or the extension.",
+    "stackback@0.0.2": "A helper of the vitest test runner (through why-is-node-running), used only by tests; none of its files is copied into the popup page, the compiled specs or the extension."
+  }
+}

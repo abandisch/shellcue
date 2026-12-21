@@ -8,7 +8,8 @@
 // The pnpm listing has no --prod on purpose: Vite and esbuild bundle whatever is imported, and the
 // popup imports workspace packages from devDependencies while the compiled specs inline yaml, semver,
 // strip-json-comments and the @fig helpers, all devDependencies of the spec compiler. A --prod listing
-// would leave shipped code out; this one lists build tools as well, and the file's header says so.
+// would leave shipped code out; this one lists build tools as well, except those fallbacks.json names
+// as not shipped, and the file's header says so.
 // Assumed pnpm output (not checked against pnpm 12): an object keyed by licence name whose values are
 // arrays of { name, versions | version, paths | path, license, author, homepage }; anything else fails.
 
@@ -134,6 +135,8 @@ export const MAX_TEXT_BYTES = 1024 * 1024;
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
 const FALLBACKS_FILE = path.join(import.meta.dirname, "fallbacks.json");
+const EXCEPTION_TABLES = ["no-licence-text", "licence-file-only", "not-shipped"];
+const EXACT_VERSION = /^[0-9][0-9A-Za-z.+-]*$/;
 // Only these count as a package's licence text; notice files are printed too but are not enough.
 const LICENSE_NAME = /^(LICEN[CS]E|COPYING|UNLICENSE)/i;
 const NOTICE_NAME = /^(NOTICE|COPYRIGHT)/i;
@@ -520,12 +523,17 @@ export function findLicenseTexts(dir, licenseFile = null) {
       // Gone since readdir: not a text we can ship.
     }
   }
+  let declared = null;
   if (licenseFile !== null) {
     const found = resolveInside(root, licenseFile);
     if (found.error) errors.push(`license_file ${found.error}`);
-    else picked.set(found.rel, { abs: found.file, licence: true });
+    else {
+      picked.set(found.rel, { abs: found.file, licence: true });
+      declared = found.rel;
+    }
   }
-  return { texts: readPicked(picked, errors).texts, errors };
+  const { texts, blank } = readPicked(picked, errors);
+  return { texts, errors, declaredBlank: declared !== null && blank.includes(declared) };
 }
 
 // Every listed file must be a non-blank regular file.
@@ -542,13 +550,15 @@ function vendoredTexts(root, files) {
   return { texts, errors };
 }
 
+const declaresLicence = (record) => isNonEmptyString(record.license) && record.license.trim() !== "";
+
 function checkLicense(record) {
-  if (!isNonEmptyString(record.license) || record.license.trim() === "") {
+  if (!declaresLicence(record)) {
     return {
       errors: [
         record.licenseFile === null
           ? "declares no licence and no licence file"
-          : `declares only a licence file (${record.licenseFile}), so the allow-list cannot be checked`,
+          : `declares only a licence file (${record.licenseFile}), so the allow-list cannot be checked; once checked, add "${record.ecosystem}:${record.name}@${record.version}" with a reason to the licence-file-only table of scripts/notices/fallbacks.json`,
       ],
       needsText: true,
     };
@@ -568,13 +578,48 @@ function checkLicense(record) {
   return { errors: [], needsText: verdict.needsText };
 }
 
+// A not-shipped name ending in "*" is a literal prefix; at least one character must follow it.
+const nameMatches = (entry, name) =>
+  entry.prefix === null
+    ? name === entry.name
+    : name.length > entry.prefix.length && name.startsWith(entry.prefix);
+
 function checkFallbacks(fallbacks) {
-  if (!isObject(fallbacks)) throw new Error("fallbacks.json must be a JSON object mapping name@version to a reason");
-  for (const [key, reason] of Object.entries(fallbacks)) {
-    if (!/^.+@[^@\s]+$/.test(key) || !isNonEmptyString(reason) || reason.trim() === "") {
-      throw new Error(`fallbacks.json: entry "${cleanField(key)}" must map name@version to a non-empty reason`);
+  if (!isObject(fallbacks)) {
+    throw new Error(`fallbacks.json must be a JSON object holding only the tables ${EXCEPTION_TABLES.join(", ")}`);
+  }
+  for (const table of Object.keys(fallbacks)) {
+    if (!EXCEPTION_TABLES.includes(table)) throw new Error(`fallbacks.json: unknown table "${cleanField(table)}"`);
+  }
+  const tables = {};
+  for (const table of EXCEPTION_TABLES) {
+    const entries = Object.hasOwn(fallbacks, table) ? fallbacks[table] : {};
+    if (!isObject(entries)) throw new Error(`fallbacks.json: ${table} must map name@version to a reason`);
+    tables[table] = new Map();
+    for (const [key, reason] of Object.entries(entries)) {
+      const fail = (why) => new Error(`fallbacks.json: ${table} entry "${cleanField(key)}" ${why}`);
+      if (!isNonEmptyString(reason) || reason.trim() === "") throw fail("needs a non-empty reason");
+      const at = key.lastIndexOf("@");
+      const name = at > 0 ? key.slice(0, at) : "";
+      const version = at > 0 ? key.slice(at + 1) : "";
+      if (name === "" || !EXACT_VERSION.test(version)) throw fail("must be name@version with an exact version");
+      if (table === "not-shipped") {
+        if (!/^[^\s:*]+\*?$/.test(name)) throw fail("must be an npm name, or a name prefix ending in * after / or -");
+        const prefix = name.endsWith("*") ? name.slice(0, -1) : null;
+        if (prefix !== null && !prefix.endsWith("/") && !prefix.endsWith("-")) throw fail("may hold * only directly after / or -");
+        const entry = { name, prefix, version, reason };
+        const clash = [...REQUIRED_NPM_PACKAGES, ...OWN_NPM_PACKAGES].find((other) => nameMatches(entry, other));
+        if (clash !== undefined) throw fail(`matches ${clash}, which must never be left out`);
+        tables[table].set(key, entry);
+      } else {
+        if (name.includes("*")) throw fail("may not hold a wildcard; only not-shipped entries may");
+        if (!/^(cargo|npm):[^\s]+$/.test(name)) throw fail('must start with "cargo:" or "npm:"');
+        if (table === "licence-file-only" && !name.startsWith("cargo:")) throw fail("must be a cargo package");
+        tables[table].set(key, { reason });
+      }
     }
   }
+  return tables;
 }
 
 function compareRecords(a, b) {
@@ -593,21 +638,32 @@ export function generateNotices({
   repoRoot = REPO_ROOT,
   vendored = VENDORED,
   roots = ROOT_CRATES,
+  report = () => {},
 }) {
-  checkFallbacks(fallbacks);
+  const exceptions = checkFallbacks(fallbacks);
+  const used = new Set();
   const root = fs.realpathSync(repoRoot);
   const cargo = cargoPackages(cargoMetadata, roots);
-  const npm = pnpmPackages(pnpmLicenses, root);
+  const listed = pnpmPackages(pnpmLicenses, root);
   const errors = [...cargo.errors];
   if (cargo.records.length === 0) errors.push("cargo metadata: no third-party crates reach the shipped crates");
-  if (npm.length === 0) errors.push("pnpm licence listing: no third-party packages");
+  if (listed.length === 0) errors.push("pnpm licence listing: no third-party packages");
   for (const name of REQUIRED_NPM_PACKAGES) {
-    if (!npm.some((record) => record.name === name)) {
+    if (!listed.some((record) => record.name === name)) {
       errors.push(
         `pnpm licence listing: ${name} is missing, but the compiled specs inline it; was the listing made without the spec compiler's devDependencies?`,
       );
     }
   }
+  const leftOut = [];
+  const npm = listed.filter((record) => {
+    const keys = [...exceptions["not-shipped"]]
+      .filter(([, entry]) => entry.version === record.version && nameMatches(entry, record.name))
+      .map(([key]) => key);
+    for (const key of keys) used.add(`not-shipped ${key}`);
+    if (keys.length > 0) leftOut.push(record);
+    return keys.length === 0;
+  });
 
   const own = vendoredTexts(root, ["LICENSE.MIT", "LICENSE.APACHE"]);
   errors.push(...own.errors.map((e) => `ShellCue: ${e}`));
@@ -640,25 +696,45 @@ export function generateNotices({
   records.sort(compareRecords);
   for (const record of records) {
     const label = `${record.ecosystem} ${cleanField(record.name)}@${cleanField(record.version)}`;
-    const verdict = checkLicense(record);
+    const key = `${record.ecosystem}:${record.name}@${record.version}`;
+    const fileOnly =
+      record.ecosystem === "cargo" &&
+      record.licenseFile !== null &&
+      !declaresLicence(record) &&
+      exceptions["licence-file-only"].has(key);
+    const verdict = fileOnly ? { errors: [], needsText: false } : checkLicense(record);
+    if (fileOnly) {
+      used.add(`licence-file-only ${key}`);
+      record.license = "see licence file";
+    }
     errors.push(...verdict.errors.map((e) => `${label}: ${cleanField(e)}`));
     if (record.texts === undefined) {
       const found = findLicenseTexts(record.dir, record.licenseFile);
       record.texts = found.texts;
       errors.push(...found.errors.map((e) => `${label}: ${cleanField(e)}`));
+      if (fileOnly && found.declaredBlank) {
+        errors.push(`${label}: ${cleanField(`license_file ${record.licenseFile} is blank`)}`);
+      }
     }
     if (verdict.needsText && !record.texts.some((text) => text.licence)) {
-      const key = `${record.name}@${record.version}`;
-      if (Object.hasOwn(fallbacks, key)) {
-        record.fallback = fallbacks[key];
+      if (exceptions["no-licence-text"].has(key)) {
+        used.add(`no-licence-text ${key}`);
+        record.fallback = exceptions["no-licence-text"].get(key).reason;
       } else {
         errors.push(
-          `${label}: no licence text file found (a non-blank LICENSE*, LICENCE*, COPYING* or UNLICENSE* file; NOTICE and COPYRIGHT files are not enough) and its licence requires one; once checked, add "${cleanField(key)}" with a reason to scripts/notices/fallbacks.json`,
+          `${label}: no licence text file found (a non-blank LICENSE*, LICENCE*, COPYING* or UNLICENSE* file; NOTICE and COPYRIGHT files are not enough) and its licence requires one; once checked, add "${cleanField(key)}" with a reason to the no-licence-text table of scripts/notices/fallbacks.json`,
         );
       }
     }
   }
   if (errors.length > 0) throw new NoticesError(errors);
+  const unused = EXCEPTION_TABLES.flatMap((table) =>
+    [...exceptions[table].keys()].map((key) => `${table} ${key}`).filter((entry) => !used.has(entry)),
+  );
+  report({
+    leftOut: leftOut.sort(compareRecords).map((r) => `${cleanField(r.name)}@${cleanField(r.version)}`),
+    unused: unused.sort(compare).map(cleanField),
+  });
   return render(records, own.texts);
 }
 
@@ -695,9 +771,10 @@ function render(records, ownTexts) {
   line("this file was made for. Crates used only to build or test ShellCue are left out;");
   line("procedural macro crates, which run only while building, are listed.");
   line();
-  line("npm packages: every package that the popup and the completion-spec compiler");
+  line("npm packages: the packages that the popup and the completion-spec compiler");
   line("depend on, including build and test tools, many of which are not part of the");
-  line("shipped files.");
+  line("shipped files. Build and test tools that scripts/notices/fallbacks.json in the");
+  line("ShellCue source names as not shipped are left out.");
   line();
   line("Code that ShellCue's source tree copied from other projects is listed with");
   line("the ecosystem it belongs to.");
@@ -731,7 +808,7 @@ function render(records, ownTexts) {
     if (record.authors.length > 0) line(`Authors: ${record.authors.map(cleanField).join("; ")}`);
     line();
     if (record.fallback !== undefined) {
-      line("No licence text file was found in this package.");
+      line("This package publishes no licence file; its manifest declares the licence above.");
       line(`Note: ${cleanField(record.fallback)}`);
     } else if (record.texts.length === 0) {
       line("No licence text file was found in this package; its licence does not require one.");
@@ -772,7 +849,14 @@ export function writeAtomic(file, text) {
 
 export function main(
   argv = process.argv.slice(2),
-  { repoRoot = REPO_ROOT, fallbacksFile = FALLBACKS_FILE, vendored = VENDORED, roots = ROOT_CRATES } = {},
+  {
+    repoRoot = REPO_ROOT,
+    fallbacksFile = FALLBACKS_FILE,
+    vendored = VENDORED,
+    roots = ROOT_CRATES,
+    stdout = process.stdout,
+    stderr = process.stderr,
+  } = {},
 ) {
   const { values } = parseArgs({
     args: argv,
@@ -787,6 +871,7 @@ export function main(
   for (const name of ["cargo-metadata", "pnpm-licenses", "out"]) {
     if (!isNonEmptyString(values[name])) throw new Error(`--${name} <file> is required`);
   }
+  let summary;
   const text = generateNotices({
     cargoMetadata: readJson(values["cargo-metadata"], "--cargo-metadata"),
     pnpmLicenses: readJson(values["pnpm-licenses"], "--pnpm-licenses"),
@@ -794,8 +879,16 @@ export function main(
     repoRoot,
     vendored,
     roots,
+    report: (result) => {
+      summary = result;
+    },
   });
   writeAtomic(values.out, text);
+  const { leftOut, unused } = summary;
+  stdout.write(`left out as not shipped: ${leftOut.length}${leftOut.length > 0 ? ` (${leftOut.join(", ")})` : ""}\n`);
+  if (unused.length > 0) {
+    stderr.write(`unused exceptions in fallbacks.json (no package in this run matches them): ${unused.join(", ")}\n`);
+  }
 }
 
 const isMain =

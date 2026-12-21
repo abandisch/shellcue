@@ -118,6 +118,8 @@ function fixture(t, { serdeLicense = "MIT", serdeFiles } = {}) {
   return { root, cargoMetadata, pnpmLicenses, crates: { serde, both, cc, pretty, transdev, mixed } };
 }
 
+const sink = (lines) => ({ write: (text) => lines.push(text) });
+
 const run = (fx, options = {}) =>
   generateNotices({
     cargoMetadata: fx.cargoMetadata,
@@ -248,14 +250,141 @@ test("a crate without a licence or with only a licence file fails", (t) => {
   assert.throws(() => run(fx), /serde@1\.0\.0: declares only a licence file \(LICENSE\)/);
 });
 
-test("a missing licence text fails unless fallbacks.json names the package", (t) => {
-  const fx = fixture(t, { serdeFiles: { "README.md": "no licence here\n" } });
-  assert.throws(() => run(fx), /cargo serde@1\.0\.0: no licence text file found/);
-  assert.throws(() => run(fx, { fallbacks: { "serde@9.9.9": "other version" } }), /serde@1\.0\.0: no licence text/);
-  const text = run(fx, { fallbacks: { "serde@1.0.0": "checked upstream by the owner" } });
-  assert.match(text, /No licence text file was found in this package\.\nNote: checked upstream by the owner/);
-  assert.throws(() => run(fx, { fallbacks: { "serde@1.0.0": "" } }), /fallbacks\.json/);
-  assert.throws(() => run(fx, { fallbacks: [] }), /fallbacks\.json/);
+test("a missing licence text fails unless the no-licence-text table names the package", (t) => {
+  const fx = fixture(t, { serdeFiles: { "README.md": "no licence here\n", NOTICE: "Notice of serde\n" } });
+  const bare = npmPackage(fx.root, "@fig/bare", "1.1.2", { "README.md": "no licence here\n" });
+  fx.pnpmLicenses.MIT.push({ name: "@fig/bare", versions: ["1.1.2"], paths: [bare], license: "MIT", author: "Fig Author", homepage: "https://example.invalid/bare" });
+  assert.throws(() => run(fx), (err) => {
+    assert.match(err.message, /cargo serde@1\.0\.0: no licence text file found .*; once checked, add "cargo:serde@1\.0\.0" with a reason to the no-licence-text table of scripts\/notices\/fallbacks\.json/);
+    assert.match(err.message, /npm @fig\/bare@1\.1\.2: no licence text file found .*add "npm:@fig\/bare@1\.1\.2"/);
+    return true;
+  });
+  const table = (entries) => ({ fallbacks: { "no-licence-text": entries } });
+  const both = { "cargo:serde@1.0.0": "checked upstream by the owner", "npm:@fig/bare@1.1.2": "checked bare" };
+  assert.throws(() => run(fx, table({ "npm:@fig/bare@1.1.2": "checked bare", "cargo:serde@9.9.9": "other version" })), /cargo serde@1\.0\.0: no licence text/);
+  assert.throws(() => run(fx, table({ "npm:@fig/bare@1.1.2": "checked bare", "npm:serde@1.0.0": "wrong ecosystem" })), /cargo serde@1\.0\.0: no licence text/);
+  const text = run(fx, table(both));
+  assert.match(
+    text,
+    /serde 1\.0\.0 \(Rust crates\)\nLicence: MIT\nSource: registry\+[^\n]*\nRepository: https:\/\/example\.invalid\/serde\nAuthors: serde author\n\nThis package publishes no licence file; its manifest declares the licence above\.\nNote: checked upstream by the owner\n--- NOTICE ---\nNotice of serde\n--- end of NOTICE ---/,
+  );
+  assert.match(
+    text,
+    /@fig\/bare 1\.1\.2 \(npm packages\)\nLicence: MIT\nSource: https:\/\/example\.invalid\/bare\nAuthors: Fig Author\n\nThis package publishes no licence file; its manifest declares the licence above\.\nNote: checked bare\n/,
+  );
+});
+
+test("a crate with only a licence file fails unless the licence-file-only table names it", (t) => {
+  const fx = fixture(t, { serdeLicense: null, serdeFiles: { "TERMS.txt": "terms of serde\n" } });
+  fx.crates.serde.license_file = "TERMS.txt";
+  assert.throws(
+    () => run(fx),
+    /cargo serde@1\.0\.0: declares only a licence file \(TERMS\.txt\), so the allow-list cannot be checked; once checked, add "cargo:serde@1\.0\.0" with a reason to the licence-file-only table/,
+  );
+  const fallbacks = { "licence-file-only": { "cargo:serde@1.0.0": "checked by the owner" } };
+  const text = run(fx, { fallbacks });
+  assert.match(text, /serde 1\.0\.0 \(Rust crates\)\nLicence: see licence file\n[\s\S]*?--- TERMS\.txt ---\nterms of serde\n--- end of TERMS\.txt ---/);
+  assert.match(text, /\n {2}serde +1\.0\.0 +see licence file\n/);
+  assert.throws(() => run(fx, { fallbacks: { "no-licence-text": { "cargo:serde@1.0.0": "wrong table" } } }), /declares only a licence file/);
+  writeFile(path.join(path.dirname(fx.crates.serde.manifest_path), "TERMS.txt"), " \n");
+  assert.throws(() => run(fx, { fallbacks }), (err) => {
+    assert.deepEqual(err.offenders, ["cargo serde@1.0.0: license_file TERMS.txt is blank"]);
+    return true;
+  });
+  fx.crates.serde.license_file = "GONE.txt";
+  assert.throws(() => run(fx, { fallbacks }), /cargo serde@1\.0\.0: license_file GONE\.txt does not exist/);
+});
+
+test("the not-shipped table leaves npm packages out and never crates", (t) => {
+  const fx = fixture(t);
+  const add = (name, version, license) => {
+    const dir = npmPackage(fx.root, name, version, { "README.md": `${name}\n` });
+    fx.pnpmLicenses.MIT.push({ name, versions: [version], paths: [dir], license });
+  };
+  add("@esbuild/linux-arm64", "0.25.3", "MIT");
+  add("@bufbuild/buf-linux-aarch64", "1.54.0", "Apache-2.0");
+  add("caniuse-lite", "1.0.30001829", "CC-BY-4.0");
+  assert.throws(() => run(fx), (err) => {
+    assert.match(err.message, /npm @esbuild\/linux-arm64@0\.25\.3: no licence text file found/);
+    assert.match(err.message, /npm caniuse-lite@1\.0\.30001829: licence "CC-BY-4\.0" is not allowed/);
+    return true;
+  });
+  const entries = [
+    ["@esbuild/*@0.25.3", "build tool"],
+    ["@bufbuild/buf-*@1.54.0", "build tool"],
+    ["caniuse-lite@1.0.30001829", "build data"],
+    ["serde@1.0.0", "a crate, never left out"],
+  ];
+  const reports = [];
+  const go = (list) => run(fx, { fallbacks: { "not-shipped": Object.fromEntries(list) }, report: (r) => reports.push(r) });
+  const text = go(entries);
+  assert.doesNotMatch(text, /esbuild|bufbuild|caniuse/);
+  assert.match(text, /serde 1\.0\.0 \(Rust crates\)/);
+  assert.match(text, /names as not shipped are left out\./);
+  assert.equal(go([...entries].reverse()), text);
+  const expected = {
+    leftOut: ["@bufbuild/buf-linux-aarch64@1.54.0", "@esbuild/linux-arm64@0.25.3", "caniuse-lite@1.0.30001829"],
+    unused: ["not-shipped serde@1.0.0"],
+  };
+  assert.deepEqual(reports, [expected, expected]);
+  assert.throws(
+    () => go([...entries.slice(0, 2), ["caniuse-lite@1.0.30001703", "other version"]]),
+    /npm caniuse-lite@1\.0\.30001829: licence "CC-BY-4\.0" is not allowed/,
+  );
+});
+
+test("a not-shipped wildcard matches only names that start with the text before it", (t) => {
+  const fx = fixture(t);
+  const add = (name, version) => {
+    fx.pnpmLicenses.MIT.push({ name, versions: [version], paths: [npmPackage(fx.root, name, version)], license: "MIT" });
+  };
+  add("@bufbuild/buf-linux-x64", "1.54.0");
+  add("@bufbuild/buf-linux-x64", "1.55.0");
+  add("@bufbuild/buf", "1.54.0");
+  add("@bufbuild/buffer", "1.54.0");
+  add("@bufbuild/protobuf", "1.54.0");
+  add("x@bufbuild/buf-linux", "1.54.0");
+  const reports = [];
+  const text = run(fx, { fallbacks: { "not-shipped": { "@bufbuild/buf-*@1.54.0": "build tool" } }, report: (r) => reports.push(r) });
+  assert.deepEqual(reports[0].leftOut, ["@bufbuild/buf-linux-x64@1.54.0"]);
+  for (const kept of ["@bufbuild/buf-linux-x64 1.55.0", "@bufbuild/buf 1.54.0", "@bufbuild/buffer 1.54.0", "@bufbuild/protobuf 1.54.0", "x@bufbuild/buf-linux 1.54.0"]) {
+    assert.ok(text.includes(`\n${kept} (npm packages)\n`), kept);
+  }
+});
+
+test("a malformed fallbacks file fails", (t) => {
+  const fx = fixture(t);
+  for (const [fallbacks, message] of [
+    [[], /fallbacks\.json must be a JSON object/],
+    [null, /fallbacks\.json must be a JSON object/],
+    [{ "serde@1.0.0": "the old shape" }, /fallbacks\.json: unknown table "serde@1\.0\.0"/],
+    [{ "no-licence-text": [] }, /no-licence-text must map name@version to a reason/],
+    [{ "not-shipped": null }, /not-shipped must map name@version to a reason/],
+    [{ "no-licence-text": { "cargo:serde@1.0.0": "" } }, /needs a non-empty reason/],
+    [{ "licence-file-only": { "cargo:serde@1.0.0": " \n" } }, /needs a non-empty reason/],
+    [{ "not-shipped": { "dlv@1.1.3": 3 } }, /needs a non-empty reason/],
+    [{ "no-licence-text": { "cargo:serde": "r" } }, /must be name@version with an exact version/],
+    [{ "no-licence-text": { "cargo:serde@": "r" } }, /must be name@version with an exact version/],
+    [{ "no-licence-text": { "cargo:serde@^1.0.0": "r" } }, /must be name@version with an exact version/],
+    [{ "not-shipped": { "@esbuild/*": "r" } }, /must be name@version with an exact version/],
+    [{ "not-shipped": { "@esbuild/x@0.25.*": "r" } }, /must be name@version with an exact version/],
+    [{ "no-licence-text": { "serde@1.0.0": "r" } }, /must start with "cargo:" or "npm:"/],
+    [{ "no-licence-text": { "cargo:ser*@1.0.0": "r" } }, /may not hold a wildcard/],
+    [{ "no-licence-text": { "npm:@esbuild/*@0.25.3": "r" } }, /may not hold a wildcard/],
+    [{ "licence-file-only": { "cargo:serde-*@1.0.0": "r" } }, /may not hold a wildcard/],
+    [{ "licence-file-only": { "npm:serde@1.0.0": "r" } }, /must be a cargo package/],
+    [{ "not-shipped": { "esbuild*@0.25.3": "r" } }, /may hold \* only directly after \/ or -/],
+    [{ "not-shipped": { "*@0.25.3": "r" } }, /must be an npm name/],
+    [{ "not-shipped": { "@esbuild/*-x@0.25.3": "r" } }, /must be an npm name/],
+    [{ "not-shipped": { "npm:left-pad@1.3.0": "r" } }, /must be an npm name/],
+    [{ "not-shipped": { "yaml@2.9.1": "r" } }, /"yaml@2\.9\.1" matches yaml, which must never be left out/],
+    [{ "not-shipped": { "sem*@7.8.6": "r" } }, /may hold \* only directly after/],
+    [{ "not-shipped": { "@shellcue/*@0.1.0": "r" } }, /matches @shellcue\/api-bindings, which must never be left out/],
+    [{ "not-shipped": { "root@0.0.0": "r" } }, /matches root,/],
+  ]) {
+    assert.throws(() => run(fx, { fallbacks }), message, JSON.stringify(fallbacks));
+  }
+  assert.match(run(fx, { fallbacks: { "not-shipped": {} } }), /^ShellCue third-party notices\n/);
 });
 
 test("a public-domain-like licence needs no text", (t) => {
@@ -498,7 +627,11 @@ test("the command line writes the file atomically and writes nothing on failure"
   assert.equal(fs.existsSync(out), false);
   assert.deepEqual(fs.readdirSync(outDir), []);
 
-  main(args, { repoRoot: fx.root, fallbacksFile, vendored: [], roots: ["app"] });
+  const stdout = [];
+  const stderr = [];
+  main(args, { repoRoot: fx.root, fallbacksFile, vendored: [], roots: ["app"], stdout: sink(stdout), stderr: sink(stderr) });
+  assert.deepEqual(stdout, ["left out as not shipped: 0\n"]);
+  assert.deepEqual(stderr, []);
   assert.deepEqual(fs.readdirSync(outDir), ["THIRD-PARTY-NOTICES.txt"]);
   const written = fs.readFileSync(out, "utf8");
   assert.equal(written, run(fx));
@@ -512,7 +645,46 @@ test("the command line writes the file atomically and writes nothing on failure"
   assert.equal(fs.readFileSync(out, "utf8"), written);
 });
 
-test("the shipped fallbacks file is an empty object", () => {
-  const file = path.join(import.meta.dirname, "fallbacks.json");
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), {});
+test("the command line names left-out packages on stdout and unused exceptions on stderr", (t) => {
+  const fx = fixture(t);
+  const tool = npmPackage(fx.root, "@esbuild/linux-arm64", "0.25.3", {});
+  fx.pnpmLicenses.MIT.push({ name: "@esbuild/linux-arm64", versions: ["0.25.3"], paths: [tool], license: "MIT" });
+  const cargoFile = path.join(fx.root, "cargo.json");
+  const pnpmFile = path.join(fx.root, "pnpm.json");
+  const fallbacksFile = path.join(fx.root, "fallbacks.json");
+  const out = path.join(fx.root, "THIRD-PARTY-NOTICES.txt");
+  writeFile(cargoFile, JSON.stringify(fx.cargoMetadata));
+  writeFile(pnpmFile, JSON.stringify(fx.pnpmLicenses));
+  writeFile(
+    fallbacksFile,
+    JSON.stringify({
+      "not-shipped": { "stackback@0.0.2": "test tool", "@esbuild/*@0.25.3": "build tool" },
+      "no-licence-text": { "cargo:libappindicator-sys@0.9.0": "Linux only" },
+    }),
+  );
+  const stdout = [];
+  const stderr = [];
+  main(["--cargo-metadata", cargoFile, "--pnpm-licenses", pnpmFile, "--out", out], {
+    repoRoot: fx.root,
+    fallbacksFile,
+    vendored: [],
+    roots: ["app"],
+    stdout: sink(stdout),
+    stderr: sink(stderr),
+  });
+  assert.deepEqual(stdout, ["left out as not shipped: 1 (@esbuild/linux-arm64@0.25.3)\n"]);
+  assert.deepEqual(stderr, [
+    "unused exceptions in fallbacks.json (no package in this run matches them): no-licence-text cargo:libappindicator-sys@0.9.0, not-shipped stackback@0.0.2\n",
+  ]);
+  assert.doesNotMatch(fs.readFileSync(out, "utf8"), /esbuild/);
+});
+
+test("the shipped fallbacks file is well formed and names only exact versions", (t) => {
+  const fallbacks = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "fallbacks.json"), "utf8"));
+  assert.deepEqual(Object.keys(fallbacks).sort(), ["licence-file-only", "no-licence-text", "not-shipped"]);
+  const reports = [];
+  run(fixture(t), { fallbacks, report: (r) => reports.push(r) });
+  const total = Object.values(fallbacks).reduce((sum, table) => sum + Object.keys(table).length, 0);
+  assert.equal(reports[0].unused.length, total);
+  assert.ok(reports[0].unused.includes("not-shipped @bufbuild/buf-*@1.54.0"));
 });
