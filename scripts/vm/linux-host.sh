@@ -6,7 +6,7 @@
 set -euo pipefail
 
 GUEST_FILE="shellcue-guest.sh"
-GUEST_STEPS="tools clone fetch web specs rust-check rust-test build bundle info"
+GUEST_STEPS="tools clone fetch web specs rust-check rust-test build bundle compare watch-start watch-report info"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
