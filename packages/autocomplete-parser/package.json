@@ -28,14 +28,12 @@
     "@fig/autocomplete-generators": "^2.4.0",
     "@fig/autocomplete-helpers": "^2.0.0",
     "@fig/autocomplete-shared": "^1.1.2",
-    "loglevel": "^1.9.2",
-    "semver": "7.8.6"
+    "loglevel": "^1.9.2"
   },
   "devDependencies": {
     "@shellcue/tsconfig": "workspace:^",
     "@shellcue/types": "workspace:^",
     "@shellcue/shared": "workspace:^",
-    "@types/semver": "^7.7.0",
     "@withfig/autocomplete-types": "^1.31.0",
     "typescript": "^5.8.3",
     "vitest": "4.1.12"

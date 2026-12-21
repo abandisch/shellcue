@@ -487,11 +487,19 @@ impl DoctorCheck for SettingsCorruptionCheck {
     }
 
     async fn check(&self, _: &()) -> Result<(), DoctorError> {
-        fig_settings::OldSettings::load().map_err(|_err| DoctorError::Error {
+        fig_settings::OldSettings::load().map_err(|err| DoctorError::Error {
             reason: format!("{PRODUCT_NAME} settings file is corrupted").into(),
-            info: vec![],
+            info: vec![err.to_string().into()],
             fix: Some(DoctorFix::Sync(Box::new(|| {
-                std::fs::write(settings_path()?, "{}")?;
+                let path = settings_path()?;
+                let timestamp = time::OffsetDateTime::now_utc()
+                    .format(time::macros::format_description!(
+                        "[year]-[month]-[day]T[hour]-[minute]-[second]Z"
+                    ))?;
+                if let Some(broken) = fig_settings::reset_unparsable_file(&path, &timestamp)? {
+                    println!("Kept a copy of the unreadable settings at {}", broken.display());
+                    println!("Replaced {} with an empty settings file", path.display());
+                }
                 Ok(())
             }))),
             error: None,

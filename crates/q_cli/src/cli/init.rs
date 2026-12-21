@@ -24,10 +24,8 @@ use fig_util::{
     Terminal,
     get_parent_process_exe,
 };
-use indoc::formatdoc;
 
 use super::internal::should_figterm_launch::should_figterm_launch_exit_status;
-use crate::util::app_path_from_bundle_id;
 
 const SHELL_INTEGRATIONS_ENABLED_STATE_KEY: &str = "shell-integrations.enabled";
 
@@ -57,12 +55,6 @@ impl InitArgs {
     }
 }
 
-#[derive(PartialEq, Eq)]
-enum GuardAssignment {
-    BeforeSourcing,
-    AfterSourcing,
-}
-
 fn assign_shell_variable(shell: &Shell, name: impl Display, value: impl Display, exported: bool) -> String {
     match (shell, exported) {
         (Shell::Zsh, false) => format!("{name}=\"{value}\""),
@@ -74,7 +66,6 @@ fn guard_source(
     shell: &Shell,
     export: bool,
     guard_var: impl Display,
-    assignment: GuardAssignment,
     source: impl Into<Cow<'static, str>>,
 ) -> String {
     let mut output: Vec<Cow<'static, str>> = Vec::with_capacity(4);
@@ -83,21 +74,10 @@ fn guard_source(
     });
 
     let shell_var = assign_shell_variable(shell, guard_var, "1", export);
-    match assignment {
-        GuardAssignment::BeforeSourcing => {
-            // If script may trigger rc file to be rerun, guard assignment must happen first to avoid recursion
-            output.push(format!("  {shell_var}").into());
-            for line in source.into().lines() {
-                output.push(format!("  {line}").into());
-            }
-        },
-        GuardAssignment::AfterSourcing => {
-            for line in source.into().lines() {
-                output.push(format!("  {line}").into());
-            }
-            output.push(format!("  {shell_var}").into());
-        },
+    for line in source.into().lines() {
+        output.push(format!("  {line}").into());
     }
+    output.push(format!("  {shell_var}").into());
 
     output.push(
         match shell {
@@ -148,49 +128,12 @@ async fn shell_init(shell: &Shell, when: &When, rcfile: &Option<String>) -> Resu
         ));
     }
 
-    let is_jetbrains_terminal = Terminal::is_jetbrains_terminal();
-
     if let Some(path) = fig_settings::settings::get_string_opt("shellcue-term.path") {
         to_source.push(assign_shell_variable(shell, "SHELLCUE_TERM_PATH", path, false));
     }
 
     let shell_integration_source = shell.get_fig_integration_source(when);
     to_source.push(shell_integration_source);
-
-    if when == &When::Pre && is_jetbrains_terminal {
-        // Manually call JetBrains shell integration after exec-ing to figterm.
-        // This may recursively call out to zshrc so make sure to assign guard variable first.
-
-        let get_jetbrains_source = if let Some(bundle_id) = std::env::var_os("__CFBundleIdentifier") {
-            if let Some(bundle) = app_path_from_bundle_id(bundle_id) {
-                // The source for JetBrains shell integrations can be found here.
-                // https://github.com/JetBrains/intellij-community/tree/master/plugins/terminal/resources
-
-                // We source both the old and new location of these integrations.
-                // In theory, they shouldn't both exist since they come with the app bundle itself.
-                match shell {
-                    Shell::Zsh => Some(formatdoc! {"
-                        [ -f '{bundle}/Contents/plugins/terminal/.zshenv' ] && source '{bundle}/Contents/plugins/terminal/.zshenv'
-                        [ -f '{bundle}/Contents/plugins/terminal/zsh/.zshenv' ] && source '{bundle}/Contents/plugins/terminal/zsh/.zshenv'
-                    "}),
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        if let Some(source) = get_jetbrains_source {
-            to_source.push(guard_source(
-                shell,
-                false,
-                "SHELLCUE_JETBRAINS_SHELL_INTEGRATION",
-                GuardAssignment::BeforeSourcing,
-                source,
-            ));
-        }
-    }
 
     #[cfg(target_os = "macos")]
     if when == &When::Post
@@ -216,7 +159,6 @@ fn shell_integrations_disabled_code(shell: Shell) -> String {
         &shell,
         false,
         "SHELLCUE_SHELL_INTEGRATION_DISABLED",
-        GuardAssignment::AfterSourcing,
         format!(
             "printf '{PRODUCT_NAME} shell integration is disabled.\\nRe-enable by running: {}\\n'",
             format!("{CLI_BINARY_NAME} _ local-state -d {SHELL_INTEGRATIONS_ENABLED_STATE_KEY}").magenta()
@@ -230,7 +172,6 @@ fn input_method_prompt_code(shell: Shell, terminal: &Terminal) -> String {
         &shell,
         false,
         "SHELLCUE_INPUT_METHOD_PROMPT",
-        GuardAssignment::AfterSourcing,
         format!(
             "printf '\\n🚀 {PRODUCT_NAME} supports {terminal}!\\n\\nEnable integrations with {terminal} by \
              running:\\n  {}\\n\\n'\n",

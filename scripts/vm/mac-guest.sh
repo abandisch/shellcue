@@ -21,6 +21,7 @@ LOCK_DIR="$HOME/.shellcue-mac-guest.lock"
 TEST_LIMIT_SECS=5400
 STAMPS="$SRC/build/stamps"
 OUT="$SRC/build/macos"
+NOTICES="$SRC/build/notices"
 # What assemble hands to sign-packed, which may run on another machine; change together with .github/workflows/release.yml.
 UNSIGNED="$SRC/build/unsigned"
 UNSIGNED_TAR="$UNSIGNED/ShellCue-unsigned.tar"
@@ -74,7 +75,7 @@ Runs inside the ShellCue macOS build VM (Apple Silicon). Steps:
                            writes ~/tools/env.sh. Needs Apple's Command Line Tools already installed (xcode-select --install).
   clone <branch> <sha>     clone/fetch the public repo into ~/shellcue and check out <sha> detached
   fetch                    cargo fetch --locked --target <host triple> and pnpm install --frozen-lockfile --ignore-scripts
-  web                      pnpm run build and pnpm run test:ci (both always run)
+  web                      pnpm run build, pnpm run test:ci and the tests of the licence-notices generator (all always run)
   specs                    fetch the specs repo at the commit in packages/spec-compiler/SPECS_COMMIT and compile it
                            into ~/shellcue/build/specs; needs 'fetch' first (nothing from the specs repo is installed or run)
   rust-check               cargo check --locked --workspace --all-targets --exclude fig_desktop-fuzz
@@ -84,11 +85,12 @@ Runs inside the ShellCue macOS build VM (Apple Silicon). Steps:
   sign-setup               once per VM: make a self-signed code-signing certificate and its key, in their own keychain
                            under ~/shellcue-signing, and prove the identity by signing and running a throwaway program.
                            Refuses to replace an existing identity. The key has no copy outside this VM.
-  bundle                   assemble ~/shellcue/build/macos/ShellCue.app from the outputs of web, specs and build, each of
+  bundle                   write the third-party licence notices (it stops if a shipped package has no usable licence), then
+                           assemble ~/shellcue/build/macos/ShellCue.app from the outputs of web, specs and build, each of
                            which must have succeeded at the checked-out commit; sign it with the identity from sign-setup
                            (hardened runtime, no entitlements, no timestamp, not notarised); then make ShellCue.dmg.
                            The disk image itself is not signed. The app and the disk image stay in the VM.
-  assemble                 the first half of bundle, without a signing identity: assemble the app, start its command-line
+  assemble                 the first half of bundle, without a signing identity: write the notices, assemble the app, start its command-line
                            program once, and pack the app into ~/shellcue/build/unsigned/ShellCue-unsigned.tar
   sign-import              for GitHub Actions: make the signing keychain from the release identity in the environment
                            variables SHELLCUE_RELEASE_P12_BASE64 and SHELLCUE_RELEASE_P12_PASSWORD, which must match
@@ -580,6 +582,7 @@ step_web() {
     rm -f -- "$STAMPS/web"
     run_part build pnpm run build
     run_part test:ci pnpm run test:ci
+    run_part notices-test node --test scripts/notices/generate.test.mjs
     end_parts
     write_stamp web
 }
@@ -801,6 +804,8 @@ assemble_app() {
     copy_plain_tree packages/autocomplete-app/dist "$c/Resources/autocomplete"
     [[ -f build/specs/index.json ]] || die "build/specs/index.json is missing; run the 'specs' step"
     copy_plain_tree build/specs "$c/Resources/specs"
+    [[ -f "$NOTICES/THIRD-PARTY-NOTICES.txt" && ! -L "$NOTICES/THIRD-PARTY-NOTICES.txt" ]] || die "$NOTICES/THIRD-PARTY-NOTICES.txt is missing or is not a regular file"
+    cp -- "$NOTICES/THIRD-PARTY-NOTICES.txt" "$c/Resources/THIRD-PARTY-NOTICES.txt"
 
     # The input method's build.rs writes its Info.plist into the crate folder on every build of that crate.
     [[ -f "$ime_plist" && ! -L "$ime_plist" ]] || die "$ime_plist is missing; run the 'build' step"
@@ -1249,12 +1254,31 @@ image_signed_app() {
     printf -- '--> disk image %s sha256 %s\n' "$dmg" "$sum"
 }
 
+# The licence notices of every third-party package that ends up in the shipped files; the generator fails
+# closed, so a package with no usable licence stops the bundle. It reads the fetched crates and node_modules.
+make_notices() {
+    local triple out="$NOTICES/THIRD-PARTY-NOTICES.txt"
+    triple="$(host_triple)"
+    [[ "$NOTICES" == "$HOME/shellcue/build/notices" ]] || die "refusing to clear an unexpected output folder: $NOTICES"
+    rm -rf -- "$NOTICES"
+    mkdir -p -- "$NOTICES"
+    printf -- '--> third-party licence notices for %s\n' "$triple"
+    cargo metadata --format-version 1 --locked --offline --filter-platform "$triple" > "$NOTICES/cargo-metadata.json"
+    pnpm licenses list --json --filter "@shellcue/autocomplete-app..." --filter "@shellcue/spec-compiler" > "$NOTICES/pnpm-licenses.json"
+    node scripts/notices/generate.mjs --cargo-metadata "$NOTICES/cargo-metadata.json" \
+        --pnpm-licenses "$NOTICES/pnpm-licenses.json" --out "$out"
+    [[ -f "$out" && ! -L "$out" && -s "$out" ]] || die "$out was not written"
+    printf '    notices: %s lines, sha256 %s\n' "$(wc -l < "$out" | tr -d ' ')" "$(sha256_of "$out")"
+}
+
 step_bundle() {
     require_no_args "$@"
+    load_env
     check_command_line_tools
     enter_src
     require_clean_tree
     require_stamps web specs build
+    make_notices
     local version app="$OUT/ShellCue.app" sha1
     version="$(workspace_version)"
     sha1="$(require_sign_identity)"
@@ -1274,10 +1298,12 @@ step_bundle() {
 
 step_assemble() {
     require_no_args "$@"
+    load_env
     check_command_line_tools
     enter_src
     require_clean_tree
     require_stamps web specs build
+    make_notices
     local version app="$UNSIGNED/ShellCue.app"
     version="$(workspace_version)"
     printf -- '--> version %s, bundle id %s, unsigned\n' "$version" "$APP_BUNDLE_ID"

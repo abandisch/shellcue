@@ -11,10 +11,6 @@ use fig_util::consts::{
 };
 use fig_util::directories;
 use tokio::fs;
-use tokio::io::{
-    AsyncReadExt,
-    AsyncWriteExt,
-};
 use tracing::warn;
 
 use crate::Error;
@@ -118,8 +114,6 @@ pub(crate) async fn uninstall_desktop(ctx: &fig_os_shim::Context) -> Result<(), 
         .map_err(|err| warn!("Failed to delete defaults: {err}"))
         .ok();
 
-    uninstall_terminal_integrations().await;
-
     // Delete data dir
     if let Ok(fig_data_dir) = directories::fig_data_dir() {
         let state = fig_settings::state::get_string("anonymousId").unwrap_or_default();
@@ -167,81 +161,6 @@ pub(crate) async fn uninstall_desktop(ctx: &fig_os_shim::Context) -> Result<(), 
     }
 
     Ok(())
-}
-
-pub async fn uninstall_terminal_integrations() {
-    // Delete integrations
-    if let Ok(home) = directories::home_dir() {
-        // Remove Hyper integration
-        let hyper_path = home.join(".hyper.js");
-        if hyper_path.exists() {
-            // Read the config file
-            match fs::File::open(&hyper_path).await {
-                Ok(mut file) => {
-                    let mut contents = String::new();
-                    match file.read_to_string(&mut contents).await {
-                        Ok(_) => {
-                            contents = contents.replace("\"fig-hyper-integration\",", "");
-                            contents = contents.replace("\"fig-hyper-integration\"", "");
-
-                            // Write the config file
-                            match fs::File::create(&hyper_path).await {
-                                Ok(mut file) => {
-                                    file.write_all(contents.as_bytes())
-                                        .await
-                                        .map_err(|err| warn!("Could not write to Hyper config: {err}"))
-                                        .ok();
-                                },
-                                Err(err) => {
-                                    warn!("Could not create Hyper config: {err}");
-                                },
-                            }
-                        },
-                        Err(err) => {
-                            warn!("Could not read Hyper config: {err}");
-                        },
-                    }
-                },
-                Err(err) => {
-                    warn!("Could not open Hyper config: {err}");
-                },
-            }
-        }
-
-        // Remove Kitty integration
-        let kitty_path = home.join(".config").join("kitty").join("kitty.conf");
-        if kitty_path.exists() {
-            // Read the config file
-            match fs::File::open(&kitty_path).await {
-                Ok(mut file) => {
-                    let mut contents = String::new();
-                    match file.read_to_string(&mut contents).await {
-                        Ok(_) => {
-                            contents = contents.replace("watcher ${HOME}/.fig/tools/kitty-integration.py", "");
-                            // Write the config file
-                            match fs::File::create(&kitty_path).await {
-                                Ok(mut file) => {
-                                    file.write_all(contents.as_bytes())
-                                        .await
-                                        .map_err(|err| warn!("Could not write to Kitty config: {err}"))
-                                        .ok();
-                                },
-                                Err(err) => {
-                                    warn!("Could not create Kitty config: {err}");
-                                },
-                            }
-                        },
-                        Err(err) => {
-                            warn!("Could not read Kitty config: {err}");
-                        },
-                    }
-                },
-                Err(err) => {
-                    warn!("Could not open Kitty config: {err}");
-                },
-            }
-        }
-    }
 }
 
 #[cfg(test)]

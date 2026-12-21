@@ -167,7 +167,6 @@ async fn handle_local_ipc(
             Some(LocalMessageType::Hook(hook)) => {
                 use fig_proto::ReflectMessage;
                 use fig_proto::local::hook::Hook::{
-                    Callback,
                     CaretPosition,
                     ClearAutocompleteCache,
                     EditBuffer,
@@ -200,7 +199,6 @@ async fn handle_local_ipc(
                         Init(_)
                         | PostExec(_)
                         | TmuxPaneChanged(_)
-                        | Callback(_)
                         | IntegrationReady(_)
                         | Hide(_)
                         | PreExec(_)

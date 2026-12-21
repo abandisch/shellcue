@@ -24,7 +24,6 @@ use crossterm::terminal::{
 };
 use eyre::{
     Context,
-    ContextCompat,
     Result,
     bail,
 };
@@ -177,8 +176,6 @@ pub enum DebugSubcommand {
     },
     /// Prompt accessibility
     PromptAccessibility,
-    /// Sample desktop process
-    Sample,
     /// Debug application codesigning
     #[cfg(target_os = "macos")]
     VerifyCodesign,
@@ -447,40 +444,6 @@ impl DebugSubcommand {
                 prompt_accessibility_command()
                     .await
                     .context("Could not prompt for accessibility permissions.")?;
-            },
-            DebugSubcommand::Sample => {
-                if !cfg!(target_os = "macos") {
-                    bail!("sample is only supported on macOS");
-                }
-
-                let output = Command::new("lsappinfo")
-                    .args(["info", "-only", "-pid", "-app", APP_BUNDLE_ID])
-                    .output()?;
-                let pid_str = String::from_utf8(output.stdout)?;
-                let pid = pid_str
-                    .split('=')
-                    .nth(1)
-                    .context("Could not get desktop app pid")?
-                    .trim();
-                let outfile = Path::new("/tmp").join("fig-sample");
-
-                println!(
-                    "Sampling desktop app ({}). Writing output to {}",
-                    pid,
-                    outfile.display()
-                );
-                let result = Command::new("sample")
-                    .arg("-f")
-                    .arg::<&Path>(outfile.as_ref())
-                    .arg(pid)
-                    .spawn()?
-                    .wait();
-                if result.is_err() {
-                    println!("Could not sample desktop app.");
-                    eyre::bail!("Failed to sample desktop app.");
-                }
-                println!("\n\n\n-------\nFinished writing to {}", outfile.display());
-                println!("Please send this file to the development team");
             },
             #[cfg(target_os = "macos")]
             DebugSubcommand::VerifyCodesign => {

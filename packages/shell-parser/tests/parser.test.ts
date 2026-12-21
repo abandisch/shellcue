@@ -16,19 +16,19 @@ function getData(
   filePath: string,
   nameComment: string,
 ): [name: string, value: string][] {
-  if (!fs.existsSync(filePath)) {
-    fs.writeFileSync(filePath, "");
-    return [];
+  let content: string;
+  try {
+    content = fs.readFileSync(filePath, { encoding: "utf8" });
+  } catch (err) {
+    if ((err as { code?: string }).code === "ENOENT") return [];
+    throw err;
   }
-  return fs
-    .readFileSync(filePath, { encoding: "utf8" })
-    .split("\n\n")
-    .map((testCase) => {
-      const firstNewline = testCase.indexOf("\n");
-      const title = testCase.slice(0, firstNewline);
-      const block = testCase.slice(firstNewline);
-      return [title.slice(nameComment.length).trim(), block.trim()];
-    });
+  return content.split("\n\n").map((testCase) => {
+    const firstNewline = testCase.indexOf("\n");
+    const title = testCase.slice(0, firstNewline);
+    const block = testCase.slice(firstNewline);
+    return [title.slice(nameComment.length).trim(), block.trim()];
+  });
 }
 
 function outputNewFile(

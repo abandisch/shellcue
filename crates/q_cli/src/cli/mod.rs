@@ -436,6 +436,21 @@ mod test {
     }
 
     #[test]
+    fn removed_tmp_and_ipc_commands_are_rejected() {
+        let removed: &[&[&str]] = &[
+            &[CLI_BINARY_NAME, "debug", "sample"],
+            &[CLI_BINARY_NAME, "_", "callback", "handler"],
+            &[CLI_BINARY_NAME, "_", "callback", "handler", "/tmp/file", "0"],
+            &[CLI_BINARY_NAME, "_", "ipc", "--app", "--json", "{}"],
+            &[CLI_BINARY_NAME, "_", "ipc", "--figterm", "id", "--json", "{}", "--recv"],
+        ];
+        for args in removed {
+            assert!(Cli::try_parse_from(*args).is_err(), "{args:?} should not parse");
+        }
+        assert!(Cli::try_parse_from([CLI_BINARY_NAME, "debug", "prompt-accessibility"]).is_ok());
+    }
+
+    #[test]
     fn removed_shells_are_rejected() {
         let removed: &[&[&str]] = &[
             &[CLI_BINARY_NAME, "init", "bash", "pre"],

@@ -14,6 +14,8 @@ const csp: Record<string, string> = {
   "connect-src": "'self' spec:",
   "object-src": "'none'",
   "frame-src": "'none'",
+  "base-uri": "'none'",
+  "form-action": "'none'",
 };
 
 const cspContent = Object.entries(csp)

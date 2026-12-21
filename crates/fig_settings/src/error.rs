@@ -16,8 +16,18 @@ pub enum Error {
     JsonError(#[from] serde_json::Error),
     #[error(transparent)]
     FigUtilError(#[from] fig_util::Error),
-    #[error("settings file is not a json object")]
-    SettingsNotObject,
+    #[error(
+        "{} cannot be read as settings: it must be a JSON object (problem at line {}, column {}). It is left unchanged and nothing is saved to it until it is fixed: fix it by hand, or run `{} doctor`, which keeps a copy next to it named with `.broken-<date and time>` added and starts an empty one",
+        .path.display(),
+        .line,
+        .column,
+        fig_util::CLI_BINARY_NAME
+    )]
+    SettingsFileInvalid {
+        path: std::path::PathBuf,
+        line: usize,
+        column: usize,
+    },
     #[error(transparent)]
     DirectoryError(#[from] directories::DirectoryError),
     #[error("memory backend is not used")]
@@ -49,7 +59,11 @@ mod tests {
             std::io::Error::new(std::io::ErrorKind::InvalidData, "oops").into(),
             serde_json::from_str::<()>("oops").unwrap_err().into(),
             fig_util::Error::UnsupportedPlatform.into(),
-            Error::SettingsNotObject,
+            Error::SettingsFileInvalid {
+                path: "/settings.json".into(),
+                line: 1,
+                column: 2,
+            },
             directories::DirectoryError::NoHomeDirectory.into(),
             Error::MemoryBackendNotUsed,
             rusqlite::Error::SqliteSingleThreadedMode.into(),
