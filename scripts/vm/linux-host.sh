@@ -6,7 +6,7 @@
 set -euo pipefail
 
 GUEST_FILE="shellcue-guest.sh"
-GUEST_STEPS="tools clone fetch web specs rust-check rust-test build bundle compare watch-start watch-report info"
+GUEST_STEPS="tools clone fetch web rust-check rust-test build specs bundle compare watch-start watch-report info"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -117,9 +117,9 @@ run, in the VM's own Terminal,   sudo bash ~/shellcue-apt.sh   and then step too
   scripts/vm/linux-host.sh step rust-test
 
 To build the programs and the Debian package. The package stays in the VM, in ~/shellcue/build/linux. fetch and
-web above must have succeeded at the same commit; after every new clone repeat fetch, web, specs, build and bundle:
-  scripts/vm/linux-host.sh step specs
+web above must have succeeded at the same commit; after every new clone repeat fetch, web, build, specs and bundle:
   scripts/vm/linux-host.sh step build
+  scripts/vm/linux-host.sh step specs
   scripts/vm/linux-host.sh step bundle
 The bundle step ends by printing the command that installs the package; you type it in the VM's own Terminal.
 Take a UTM snapshot before installing, and do not build again until the snapshot is restored.

@@ -39,6 +39,7 @@ pub struct InitArgs {
     /// When to generate the dotfiles for
     #[arg(value_enum)]
     when: When,
+    /// Name of the rc file being initialized
     #[arg(long)]
     rcfile: Option<String>,
 }

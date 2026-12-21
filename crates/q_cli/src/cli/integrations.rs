@@ -16,6 +16,7 @@ use super::OutputFormat;
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum IntegrationsSubcommands {
+    /// Install an integration
     Install {
         /// Integration to install
         #[command(subcommand)]
@@ -24,6 +25,7 @@ pub enum IntegrationsSubcommands {
         #[arg(long, short)]
         silent: bool,
     },
+    /// Uninstall an integration
     Uninstall {
         /// Integration to uninstall
         #[command(subcommand)]
@@ -32,6 +34,7 @@ pub enum IntegrationsSubcommands {
         #[arg(long, short)]
         silent: bool,
     },
+    /// Uninstall then install an integration
     Reinstall {
         /// Integration to reinstall
         #[command(subcommand)]
@@ -40,10 +43,12 @@ pub enum IntegrationsSubcommands {
         #[arg(long, short)]
         silent: bool,
     },
+    /// Show whether an integration is installed
     Status {
         /// Integration to check status of
         #[command(subcommand)]
         integration: Integration,
+        /// Format of the output
         #[arg(long, short, value_enum, default_value_t)]
         format: OutputFormat,
     },
@@ -52,13 +57,17 @@ pub enum IntegrationsSubcommands {
 #[derive(Debug, Subcommand, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Integration {
+    /// Shell integrations in your dotfiles
     Dotfiles {
         /// Only install the integrations for a single shell
         #[arg(value_enum)]
         shell: Option<Shell>,
     },
+    /// Input method (macOS only)
     InputMethod,
+    /// Autostart entry (Linux only)
     AutostartEntry,
+    /// GNOME Shell extension (Linux only)
     GnomeShellExtension,
     #[doc(hidden)]
     All,

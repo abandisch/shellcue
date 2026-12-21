@@ -67,7 +67,7 @@ PNPM_URL="https://github.com/pnpm/pnpm/releases/download/v$PNPM_VERSION/pnpm-dar
 PROTOC_URL="https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-osx-aarch_64.zip"
 RUSTUP_URL="https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$RUST_TRIPLE/rustup-init"
 
-STEPS="tools clone fetch web specs rust-check rust-test build sign-setup bundle assemble sign-import sign-packed watch-prep watch-report info"
+STEPS="tools clone fetch web rust-check rust-test build specs sign-setup bundle assemble sign-import sign-packed watch-prep watch-report info"
 
 usage() {
     cat <<'EOF'
@@ -79,8 +79,9 @@ Runs inside the ShellCue macOS build VM (Apple Silicon). Steps:
   clone <branch> <sha>     clone/fetch the public repo into ~/shellcue and check out <sha> detached
   fetch                    cargo fetch --locked --target <host triple> and pnpm install --frozen-lockfile --ignore-scripts
   web                      pnpm run build, pnpm run test:ci and the tests of the licence-notices generator (all always run)
-  specs                    fetch the specs repo at the commit in packages/spec-compiler/SPECS_COMMIT and compile it
-                           into ~/shellcue/build/specs; needs 'fetch' first (nothing from the specs repo is installed or run)
+  specs                    fetch the specs repo at the commit in packages/spec-compiler/SPECS_COMMIT and compile it into
+                           ~/shellcue/build/specs, together with the spec for the shellcue command, which the program from
+                           'build' prints; needs 'fetch' and 'build' first (nothing from the specs repo is installed or run)
   rust-check               cargo check --locked --workspace --all-targets --exclude fig_desktop-fuzz
   rust-test                cargo test --locked --no-fail-fast --workspace --lib --bins --test '*' --exclude fig_desktop-fuzz,
                            with SSH_CLIENT, SSH_CONNECTION and SSH_TTY unset; stopped after 90 minutes
@@ -461,7 +462,7 @@ require_stamps() {
         [[ "$got" == "$head" ]] || missing="$missing $name"
     done
     [[ -z "$missing" ]] \
-        || die "these steps have not succeeded at the checked-out commit $head:$missing. On the Mac run, in the order fetch web specs build, scripts/vm/mac-host.sh step NAME for fetch and for each step named here, then this step again"
+        || die "these steps have not succeeded at the checked-out commit $head:$missing. On the Mac run, in the order fetch web build specs, scripts/vm/mac-host.sh step NAME for fetch and for each step named here, then this step again"
 }
 
 host_triple() {
@@ -614,6 +615,21 @@ tree_sha256() {
     printf '%s' "${sum%% *}"
 }
 
+# The spec for the shellcue command comes from the program just built, run with an empty home folder and environment.
+print_own_spec() {
+    local bin="$SRC/target/release/q_cli" dir="$SRC/build/own-spec"
+    OWN_SPEC="$dir/shellcue.ts"
+    [[ -f "$bin" && -x "$bin" && ! -L "$bin" ]] || die "$bin is missing; run the 'build' step first"
+    rm -rf -- "$dir"
+    mkdir -p -- "$dir/home"
+    env -i HOME="$dir/home" PATH=/usr/bin:/bin "$bin" completion < /dev/null > "$OWN_SPEC" \
+        || die "'$bin completion' failed, so there is no spec for the shellcue command"
+    [[ -s "$OWN_SPEC" && ! -L "$OWN_SPEC" ]] || die "'$bin completion' printed nothing"
+    [[ -z "$(find "$dir/home" -mindepth 1 -print -quit)" ]] \
+        || die "'$bin completion' wrote under its home folder $dir/home; it must only print"
+    printf '    spec for the shellcue command: %s lines, sha256 %s\n' "$(wc -l < "$OWN_SPEC" | tr -d ' ')" "$(sha256_of "$OWN_SPEC")"
+}
+
 step_specs() {
     require_no_args "$@"
     load_env
@@ -627,6 +643,7 @@ step_specs() {
     [[ "$lines" -eq 1 && "$pin" =~ $sha_re ]] \
         || die "$pin_file must be exactly one line holding a 40 lowercase hex commit sha"
     printf '    specs pin: %s\n' "$pin"
+    require_stamps build
     fetch_specs "$pin"
 
     local out="$SRC/build/specs" license="$SPECS_SRC/LICENSE" tree
@@ -635,7 +652,8 @@ step_specs() {
     [[ -d packages/spec-compiler/node_modules/esbuild ]] \
         || die "packages/spec-compiler/node_modules/esbuild is missing; run the 'fetch' step first"
     [[ -d "$SPECS_SRC/src" && ! -L "$SPECS_SRC/src" ]] || die "$SPECS_SRC/src is not a real directory"
-    node packages/spec-compiler/src/cli.js --src "$SPECS_SRC/src" --out "$out"
+    print_own_spec
+    node packages/spec-compiler/src/cli.js --src "$SPECS_SRC/src" --add "$OWN_SPEC" --out "$out"
     # The checkout is untrusted: a symlinked LICENSE could pull in any file from the VM.
     [[ -f "$license" && ! -L "$license" ]] || die "$license is not a regular file"
     cp -P -- "$license" "$out/LICENSE"
@@ -1122,7 +1140,7 @@ step_sign_setup() {
     printf -- '--> signing identity ready in %s: a self-signed certificate, fingerprint (SHA-1) %s\n' "$SIGN_DIR" "$sha1"
     printf -- '--> every bundle run prints that fingerprint; it must never change between runs\n'
     printf -- '--> the key stays in this VM and has no copy: if the VM is lost, a new certificate is made and ShellCue must be granted its permissions again\n'
-    printf -- '--> next, on the Mac (after specs and build): scripts/vm/mac-host.sh step bundle\n'
+    printf -- '--> next, on the Mac (after build and specs): scripts/vm/mac-host.sh step bundle\n'
 }
 
 cert_der_sha256() {
