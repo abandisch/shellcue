@@ -6,7 +6,7 @@
 set -euo pipefail
 
 GUEST_FILE="shellcue-mac-guest.sh"
-GUEST_STEPS="tools clone fetch web specs rust-check rust-test build sign-setup bundle assemble sign-packed watch-prep watch-report info"
+GUEST_STEPS="tools clone fetch web rust-check rust-test build specs sign-setup bundle assemble sign-packed watch-prep watch-report info"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -110,9 +110,9 @@ permissions granted to ShellCue:
 
 To build the app and its disk image. The app is signed with that identity (not notarised); both stay in the VM, in
 ~/shellcue/build/macos. fetch and web above must have succeeded at the same commit; after every new clone repeat
-fetch, web, specs, build and bundle:
-  scripts/vm/mac-host.sh step specs
+fetch, web, build, specs and bundle:
   scripts/vm/mac-host.sh step build
+  scripts/vm/mac-host.sh step specs
   scripts/vm/mac-host.sh step bundle
 EOF
 }

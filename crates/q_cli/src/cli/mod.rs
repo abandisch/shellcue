@@ -129,7 +129,7 @@ pub enum CliRootCommands {
     Doctor(doctor::DoctorArgs),
     /// Generate CLI completion spec
     #[command(hide = true)]
-    Completion(completion::CompletionArgs),
+    Completion,
     /// Internal subcommands
     #[command(subcommand, hide = true)]
     Internal(internal::InternalSubcommand),
@@ -170,7 +170,7 @@ const HELP_TEXT: &str = color_print::cstr! {"
 const RELEASES_URL: &str = "https://github.com/abandisch/shellcue/releases";
 
 #[derive(Debug, Parser, PartialEq, Default)]
-#[command(version, about, name = CLI_BINARY_NAME, help_template = HELP_TEXT)]
+#[command(version, about = "ShellCue: terminal autocomplete", name = CLI_BINARY_NAME, help_template = HELP_TEXT)]
 pub struct Cli {
     #[command(subcommand)]
     pub subcommand: Option<CliRootCommands>,
@@ -184,6 +184,11 @@ pub struct Cli {
 
 impl Cli {
     pub async fn execute(self) -> Result<ExitCode> {
+        // The build runs this: no logger, settings or other side effects, and nothing but the spec on stdout.
+        if matches!(self.subcommand, Some(CliRootCommands::Completion)) {
+            return completion::execute();
+        }
+
         // Initialize our logger and keep around the guard so logging can perform as expected.
         let _log_guard = initialize_logging(LogArgs {
             log_level: match self.verbose > 0 {
@@ -237,7 +242,7 @@ impl Cli {
                 CliRootCommands::Theme(theme_args) => theme_args.execute().await,
                 CliRootCommands::Settings(settings_args) => settings_args.execute(&cli_context).await,
                 CliRootCommands::Debug(debug_subcommand) => debug_subcommand.execute().await,
-                CliRootCommands::Completion(args) => args.execute(),
+                CliRootCommands::Completion => completion::execute(),
                 CliRootCommands::Internal(internal_subcommand) => internal_subcommand.execute().await,
                 CliRootCommands::Launch => launch_app(),
                 CliRootCommands::Quit => crate::util::quit_fig(true).await,
@@ -463,8 +468,9 @@ mod test {
             assert!(Cli::try_parse_from(*args).is_err(), "{args:?} should not parse");
         }
         assert!(Cli::try_parse_from([CLI_BINARY_NAME, "init", "zsh", "pre"]).is_ok());
-        assert!(Cli::try_parse_from([CLI_BINARY_NAME, "completion", "zsh"]).is_ok());
-        assert!(Cli::try_parse_from([CLI_BINARY_NAME, "completion", "fig"]).is_ok());
+        assert_parse!(["completion"], CliRootCommands::Completion);
+        assert!(Cli::try_parse_from([CLI_BINARY_NAME, "completion", "zsh"]).is_err());
+        assert!(Cli::try_parse_from([CLI_BINARY_NAME, "completion", "fig"]).is_err());
     }
 
     #[test]

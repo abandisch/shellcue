@@ -12,7 +12,7 @@ VM_DISK="${SHELLCUE_VM_DISK:-60G}"
 GUEST_PATH="/home/ubuntu/guest.sh"
 GUEST_SRC="/home/ubuntu/shellcue"
 GUEST_ICONS="/home/ubuntu/shellcue-icons"
-GUEST_STEPS="tools clone lock fetch web specs icons rust-check rust-test info"
+GUEST_STEPS="tools clone lock fetch web icons rust-check rust-test info"
 PULL_MAX_BYTES=52428800
 ICON_MAX_BYTES=4194304
 ICON_MAX_ENTRIES=64
@@ -66,7 +66,6 @@ Typical first session:
    keep using the VM's uncommitted lockfiles)
   scripts/vm/host.sh step fetch
   scripts/vm/host.sh step web
-  scripts/vm/host.sh step specs
   scripts/vm/host.sh step rust-check
   scripts/vm/host.sh step rust-test
   scripts/vm/host.sh stop

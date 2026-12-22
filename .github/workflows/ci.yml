@@ -47,14 +47,14 @@ jobs:
         run: bash "$HOME/shellcue/scripts/ci/step.sh" linux fetch
       - name: web
         run: bash "$HOME/shellcue/scripts/ci/step.sh" linux web
-      - name: specs
-        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux specs
       - name: rust-check
         run: bash "$HOME/shellcue/scripts/ci/step.sh" linux rust-check
       - name: rust-test
         run: bash "$HOME/shellcue/scripts/ci/step.sh" linux rust-test
       - name: build
         run: bash "$HOME/shellcue/scripts/ci/step.sh" linux build
+      - name: specs
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux specs
       - name: bundle
         run: bash "$HOME/shellcue/scripts/ci/step.sh" linux bundle
       - name: try-install
@@ -86,14 +86,14 @@ jobs:
         run: bash "$HOME/shellcue/scripts/ci/step.sh" macos fetch
       - name: web
         run: bash "$HOME/shellcue/scripts/ci/step.sh" macos web
-      - name: specs
-        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos specs
       - name: rust-check
         run: bash "$HOME/shellcue/scripts/ci/step.sh" macos rust-check
       - name: rust-test
         run: bash "$HOME/shellcue/scripts/ci/step.sh" macos rust-test
       - name: build
         run: bash "$HOME/shellcue/scripts/ci/step.sh" macos build
+      - name: specs
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos specs
       # A throwaway identity made on the runner; the release key never reaches this workflow.
       - name: sign-setup
         run: bash "$HOME/shellcue/scripts/ci/step.sh" macos sign-setup

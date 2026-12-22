@@ -87,12 +87,12 @@ jobs:
         run: bash "$HOME/shellcue/scripts/ci/step.sh" linux fetch
       - name: web
         run: bash "$HOME/shellcue/scripts/ci/step.sh" linux web
-      - name: specs
-        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux specs
       - name: rust-test
         run: bash "$HOME/shellcue/scripts/ci/step.sh" linux rust-test
       - name: build
         run: bash "$HOME/shellcue/scripts/ci/step.sh" linux build
+      - name: specs
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" linux specs
       - name: bundle
         run: bash "$HOME/shellcue/scripts/ci/step.sh" linux bundle
       - name: Summary
@@ -142,12 +142,12 @@ jobs:
         run: bash "$HOME/shellcue/scripts/ci/step.sh" macos fetch
       - name: web
         run: bash "$HOME/shellcue/scripts/ci/step.sh" macos web
-      - name: specs
-        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos specs
       - name: rust-test
         run: bash "$HOME/shellcue/scripts/ci/step.sh" macos rust-test
       - name: build
         run: bash "$HOME/shellcue/scripts/ci/step.sh" macos build
+      - name: specs
+        run: bash "$HOME/shellcue/scripts/ci/step.sh" macos specs
       - name: assemble
         run: bash "$HOME/shellcue/scripts/ci/step.sh" macos assemble
       - name: Summary

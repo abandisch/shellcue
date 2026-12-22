@@ -41,10 +41,13 @@ struct Theme {
 
 #[derive(Debug, Args, PartialEq, Eq)]
 pub struct ThemeArgs {
+    /// List available themes
     #[arg(long, conflicts_with_all = &["folder", "theme"])]
     list: bool,
+    /// Print the themes folder path
     #[arg(long, conflicts_with_all = &["list", "theme"])]
     folder: bool,
+    /// Theme to switch to
     #[arg(conflicts_with_all = &["list", "folder"])]
     theme: Option<String>,
 }

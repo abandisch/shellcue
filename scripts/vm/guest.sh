@@ -62,7 +62,7 @@ APT_PACKAGES=(
     librsvg2-bin icnsutils
 )
 
-STEPS="tools clone lock fetch web specs icons rust-check rust-test build bundle compare watch-start watch-report info"
+STEPS="tools clone lock fetch web icons rust-check rust-test build specs bundle compare watch-start watch-report info"
 
 usage() {
     cat <<'EOF'
@@ -77,8 +77,9 @@ Runs inside the ShellCue build VM. Steps:
   fetch                    cargo fetch --locked and pnpm install --frozen-lockfile --ignore-scripts
   web                      pnpm run build, then a release build of the GNOME Shell extension, then pnpm run test:ci
                            and the tests of the licence-notices generator
-  specs                    fetch the specs repo at the commit in packages/spec-compiler/SPECS_COMMIT and compile it
-                           into ~/shellcue/build/specs; needs 'fetch' first (nothing from the specs repo is installed or run)
+  specs                    fetch the specs repo at the commit in packages/spec-compiler/SPECS_COMMIT and compile it into
+                           ~/shellcue/build/specs, together with the spec for the shellcue command, which the program from
+                           'build' prints; needs 'fetch' and 'build' first (nothing from the specs repo is installed or run)
   icons [check]            generate the PNG and ICNS icons from artwork/*.svg into ~/shellcue-icons (outside the checkout)
                            and report whether each committed file matches; with 'check', fail if any does not
   rust-check               cargo check --locked --workspace --all-targets --exclude fig_desktop-fuzz
@@ -448,7 +449,7 @@ require_stamps() {
         [[ "$got" == "$head" ]] || missing="$missing $name"
     done
     [[ -z "$missing" ]] \
-        || die "these steps have not succeeded at the checked-out commit $head:$missing. Run the fetch step if it has not run at this commit, then each step named here in the order web specs build, then this step again"
+        || die "these steps have not succeeded at the checked-out commit $head:$missing. Run the fetch step if it has not run at this commit, then each step named here in the order web build specs, then this step again"
 }
 
 # Build inputs and outputs must not be reachable from the host: a folder shared into the VM would break that.
@@ -780,6 +781,21 @@ fetch_specs() {
     git -C "$SPECS_SRC" log -1 --oneline
 }
 
+# The spec for the shellcue command comes from the program just built, run with an empty home folder and environment.
+print_own_spec() {
+    local bin="$SRC/target/release/q_cli" dir="$SRC/build/own-spec"
+    OWN_SPEC="$dir/shellcue.ts"
+    [[ -f "$bin" && -x "$bin" && ! -L "$bin" ]] || die "$bin is missing; run the 'build' step first"
+    rm -rf -- "$dir"
+    mkdir -p -- "$dir/home"
+    env -i HOME="$dir/home" PATH=/usr/bin:/bin "$bin" completion < /dev/null > "$OWN_SPEC" \
+        || die "'$bin completion' failed, so there is no spec for the shellcue command"
+    [[ -s "$OWN_SPEC" && ! -L "$OWN_SPEC" ]] || die "'$bin completion' printed nothing"
+    [[ -z "$(find "$dir/home" -mindepth 1 -print -quit)" ]] \
+        || die "'$bin completion' wrote under its home folder $dir/home; it must only print"
+    printf '    spec for the shellcue command: %s lines, sha256 %s\n' "$(wc -l < "$OWN_SPEC" | tr -d ' ')" "$(sha256_of "$OWN_SPEC")"
+}
+
 step_specs() {
     require_no_args "$@"
     load_env
@@ -792,6 +808,7 @@ step_specs() {
         || die "$pin_file must be exactly one line holding a 40 lowercase hex commit sha"
     printf '    specs pin: %s\n' "$pin"
     rm -f -- "$STAMPS/specs"
+    require_stamps build
     fetch_specs "$pin"
 
     local out="$SRC/build/specs" license="$SPECS_SRC/LICENSE" tree
@@ -800,7 +817,8 @@ step_specs() {
     [[ -d packages/spec-compiler/node_modules/esbuild ]] \
         || die "packages/spec-compiler/node_modules/esbuild is missing; run the 'fetch' step first"
     [[ -d "$SPECS_SRC/src" && ! -L "$SPECS_SRC/src" ]] || die "$SPECS_SRC/src is not a real directory"
-    node packages/spec-compiler/src/cli.js --src "$SPECS_SRC/src" --out "$out"
+    print_own_spec
+    node packages/spec-compiler/src/cli.js --src "$SPECS_SRC/src" --add "$OWN_SPEC" --out "$out"
     # The checkout is untrusted: a symlinked LICENSE could pull in any file from the VM.
     [[ -f "$license" && ! -L "$license" ]] || die "$license is not a regular file"
     cp -P -- "$license" "$out/LICENSE"

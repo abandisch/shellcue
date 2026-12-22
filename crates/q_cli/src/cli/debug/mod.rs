@@ -128,16 +128,24 @@ use super::diagnostics::get_diagnostics;
 #[cfg(target_os = "macos")]
 #[derive(Debug, Subcommand, Clone, PartialEq, Eq)]
 pub enum InputMethodDebugAction {
+    /// Install the input method
     Install {
+        /// Path to the input method bundle
         bundle_path: Option<PathBuf>,
     },
+    /// Uninstall the input method
     Uninstall {
+        /// Path to the input method bundle
         bundle_path: Option<PathBuf>,
     },
+    /// List input sources
     List,
+    /// Show input method status
     Status {
+        /// Path to the input method bundle
         bundle_path: Option<PathBuf>,
     },
+    /// Apply an action to a bundle's input sources
     Source {
         bundle_identifier: String,
         #[arg(value_enum)]
@@ -166,6 +174,7 @@ pub enum DebugSubcommand {
         /// The app's log level: error, warn, info or debug (the default)
         #[arg(long)]
         level: Option<String>,
+        /// Log file names to follow, without .log
         files: Vec<String>,
     },
     /// Input method debugger
@@ -188,8 +197,10 @@ pub enum DebugSubcommand {
     KeyTester,
     /// Watches diagnostics
     Diagnostics {
+        /// Refresh the output until interrupted
         #[arg(long)]
         watch: bool,
+        /// Seconds between refreshes
         #[arg(long, requires("watch"), default_value_t = 0.25)]
         rate: f64,
     },

@@ -1,20 +1,27 @@
 import fs from "node:fs/promises";
 import { compileSpecs } from "./compile.js";
 
-const USAGE = "usage: node src/cli.js --src <dir> --out <dir>";
+const USAGE =
+  "usage: node src/cli.js --src <dir> --out <dir> [--add <file.ts>]...\n" +
+  "  --add  compile one more top-level spec, named after the file; it may import nothing (repeatable)";
 
 function parseArgs(argv) {
   const values = new Map();
+  const add = [];
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i];
     const value = argv[i + 1];
+    if (flag === "--add" && value) {
+      add.push(value);
+      continue;
+    }
     if (!["--src", "--out"].includes(flag) || values.has(flag) || !value) {
       return null;
     }
     values.set(flag, value);
   }
   if (values.size !== 2) return null;
-  return { srcDir: values.get("--src"), outDir: values.get("--out") };
+  return { srcDir: values.get("--src"), outDir: values.get("--out"), add };
 }
 
 async function outDirUsable(outDir) {
